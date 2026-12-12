@@ -641,10 +641,13 @@ async fn the_official_client_follows_a_transfer_at_every_breakpoint() {
         ))
         .build()
         .expect("an HTTP client");
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &fetch(&http, MANIFEST, &cache().join("version_manifest_v2.json")).await,
-    )
-    .expect("the manifest is JSON");
+    // Unlike the files it points to, the manifest changes with every release, so a cached copy
+    // would hide versions published after it was taken.
+    let manifest_path = cache().join("version_manifest_v2.json");
+    _ = std::fs::remove_file(&manifest_path);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fetch(&http, MANIFEST, &manifest_path).await)
+            .expect("the manifest is JSON");
 
     // Every version is attempted even after one fails, because "26.3 broke" and "everything broke"
     // call for very different mornings.
