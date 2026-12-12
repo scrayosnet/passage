@@ -1,3 +1,7 @@
 [advisories]
 # rsa module is vulnerable, but no new version available
-ignore = ["RUSTSEC-2023-0071"]
+ignore = [
+    "RUSTSEC-2023-0071",
+    # only affects kube's openssl-tls connector, while passage uses rustls-tls
+    "RUSTSEC-2026-0600",
+]

@@ -333,7 +333,7 @@ fn expand<const N: usize>(prk: &[u8; 32], info: &[u8]) -> Result<[u8; N], Error>
 fn base32_hex(data: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
     let mut out = String::with_capacity(data.len() * 8 / 5);
-    for group in data.chunks_exact(5) {
+    for group in data.as_chunks::<5>().0 {
         let bits = group.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
         for shift in (0..8).rev() {
             out.push(char::from(
