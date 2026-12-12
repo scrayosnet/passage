@@ -16,6 +16,7 @@ matching full string fields (e.g., `{{ .Client.ProtocolVersion }}`). In the futu
 by using a fully fledged templating engine. We currently support the following variables:
 - `{{ .Client.ProtocolVersion }}`
 - `{{ .Client.ServerAddress }}`
+- `{{ .Client.ServerAddressQuery }}`
 - `{{ .Client.ServerPort }}`
 - `{{ .Client.Address }}`
 - `{{ .Request.TraceId }}`

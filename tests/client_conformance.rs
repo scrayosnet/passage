@@ -76,6 +76,7 @@ const BREAKPOINTS: &[(&str, i32)] = &[
     ("1.21.9", 773),
     ("26.2", 776),
     ("26.3", 777),
+    ("26.4", 778),
 ];
 
 /// How long one client gets to reach the transfer before it is killed. Generous, because a cold

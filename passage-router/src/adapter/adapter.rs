@@ -1,4 +1,4 @@
-use passage_adapters::authentication::Profile;
+use passage_adapters::authentication::{Profile, SessionProof};
 use passage_adapters::{
     AuthenticationAdapter, Client, DiscoveryActionAdapter, LocalizationAdapter, Player, Result,
     ServerStatus, StatusAdapter, Target, reject_reason,
@@ -112,11 +112,10 @@ where
         &self,
         client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> Result<Profile> {
         self.authentication
-            .authenticate(client, player, shared_secret, encoded_public)
+            .authenticate(client, player, proof)
             .await
     }
 }

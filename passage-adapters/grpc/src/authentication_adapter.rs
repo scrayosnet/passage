@@ -1,6 +1,6 @@
 use crate::proto::authentication_client::AuthenticationClient;
 use crate::proto::{AuthenticationRequest, authentication_response};
-use passage_adapters::authentication::{AuthenticationAdapter, Profile};
+use passage_adapters::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use passage_adapters::{AdapterError, Client, Player, metrics, reject, reject_reason};
 use std::fmt::{Debug, Formatter};
 use tokio::time::Instant;
@@ -50,14 +50,27 @@ impl GrpcAuthenticationAdapter {
         &self,
         client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> Result<Profile, AdapterError> {
+        let (shared_secret, encoded_public, server_hash) = match proof {
+            SessionProof::Rsa {
+                shared_secret,
+                encoded_public,
+            } => (
+                shared_secret.to_vec(),
+                encoded_public.to_vec(),
+                String::new(),
+            ),
+            SessionProof::KeyExchange { server_hash } => {
+                (Vec::new(), Vec::new(), (*server_hash).to_owned())
+            }
+        };
         let request = tonic::Request::new(AuthenticationRequest {
             client: Some(client.clone().into()),
             player: Some(player.clone().into()),
-            shared_secret: shared_secret.to_vec(),
-            encoded_public: encoded_public.to_vec(),
+            shared_secret,
+            encoded_public,
+            server_hash,
         });
         let response = self
             .client
@@ -96,13 +109,10 @@ impl AuthenticationAdapter for GrpcAuthenticationAdapter {
         &self,
         client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> Result<Profile, AdapterError> {
         let start = Instant::now();
-        let profile = self
-            .authenticate(client, player, shared_secret, encoded_public)
-            .await;
+        let profile = self.authenticate(client, player, proof).await;
         metrics::adapter_duration::record(ADAPTER_TYPE, start);
         if let Err(err) = &profile {
             debug!(err = %err, "the authentication service did not return a profile");

@@ -117,8 +117,10 @@ service Authentication {
 The `AuthenticationRequest` includes:
 - `client` (`ClientInfo`): Client and server address, protocol version
 - `player` (`PlayerInfo`): Player name and UUID
-- `shared_secret` (bytes): The encrypted shared secret
-- `encoded_public` (bytes): The encoded public key
+- `shared_secret` (bytes): The decrypted shared secret (clients up to 26.3, empty from 26.4 on)
+- `encoded_public` (bytes): The encoded RSA public key (clients up to 26.3, empty from 26.4 on)
+- `server_hash` (string): The `serverId` the client posted to the session server (clients from 26.4
+  on, empty before; older clients' hash is computed from the two fields above)
 
 The `AuthenticationResponse` uses a `oneof` field:
 - Return a `Profile` to allow the connection with a specific identity

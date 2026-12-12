@@ -109,6 +109,7 @@ impl AgonesDiscoveryAdapter {
         let template_values = TemplateValues::from([
             ("{{ .Client.ProtocolVersion }}".to_string(), Value::String(client.protocol_version.to_string())),
             ("{{ .Client.ServerAddress }}".to_string(), Value::String(client.server_address.to_string())),
+            ("{{ .Client.ServerAddressQuery }}".to_string(), Value::String(client.server_address_query.to_string())),
             ("{{ .Client.ServerPort }}".to_string(), Value::String(client.server_port.to_string())),
             ("{{ .Client.Address }}".to_string(), Value::String(client.address.to_string())),
             ("{{ .Request.TraceId }}".to_string(), Value::String(trace_id)),

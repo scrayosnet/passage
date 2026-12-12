@@ -11,8 +11,12 @@ service Authentication {
 message AuthenticationRequest {
     ClientInfo client = 1;
     PlayerInfo player = 2;
+    // The RSA handshake of clients up to 26.3. Empty for 26.4+ clients.
     bytes shared_secret = 3;
     bytes encoded_public = 4;
+    // The `serverId` a 26.4+ client derived from the X25519 key exchange and posted to the session
+    // server. Empty for older clients, whose hash is computed from the fields above.
+    string server_hash = 5;
 }
 
 message AuthenticationResponse {

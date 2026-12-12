@@ -108,7 +108,7 @@
       }
     },
     "AgonesDiscovery": {
-      "description": "[`AgonesDiscovery`] hold the agones discovery configuration. The template values get the following\nvariables as input. Currently, string fields are replaced if they exactly match the variable:\n- `{{ .Client.ProtocolVersion }}` The client protocol version.\n- `{{ .Client.ServerAddress }}` The server address (presented by the client).\n- `{{ .Client.ServerPort }}` The server port (presented by the client).\n- `{{ .Client.Address }}` The address of the client (with optional proxy protocol).\n- `{{ .Request.TraceId }}` The opentelemetry trace id of the request.",
+      "description": "[`AgonesDiscovery`] hold the agones discovery configuration. The template values get the following\nvariables as input. Currently, string fields are replaced if they exactly match the variable:\n- `{{ .Client.ProtocolVersion }}` The client protocol version.\n- `{{ .Client.ServerAddress }}` The server address (presented by the client).\n- `{{ .Client.ServerAddressQuery }}` The query a 26.4 client may append to the server address.\n- `{{ .Client.ServerPort }}` The server port (presented by the client).\n- `{{ .Client.Address }}` The address of the client (with optional proxy protocol).\n- `{{ .Request.TraceId }}` The opentelemetry trace id of the request.",
       "type": "object",
       "properties": {
         "backoff": {
@@ -805,7 +805,7 @@
         "preferred_version": {
           "description": "The preferred protocol version of the server.",
           "$ref": "#/$defs/ProtocolVersion",
-          "default": 777
+          "default": 778
         }
       }
     },

@@ -98,14 +98,16 @@ message ClientInfo {
     Address client_address = 1;
     Address server_address = 2;
     uint64 protocol_version = 3;
+    string server_address_query = 4;
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `client_address` | Address | The connecting client's address |
-| `server_address` | Address | The address the client connected to |
+| `server_address` | Address | The address the client connected to, without the query a 26.4 client may append |
 | `protocol_version` | uint64 | Minecraft protocol version number |
+| `server_address_query` | string | The query a 26.4 client may append to the address (`host?_o=...&_id=...`), after the `?` and as sent; empty if none |
 
 ---
 
@@ -184,14 +186,16 @@ message StatusRequest {
     Address client_address = 1;
     Address server_address = 2;
     uint64 protocol = 3;
+    string server_address_query = 4;
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `client_address` | Address | The client's network address |
-| `server_address` | Address | The address the client connected to |
+| `server_address` | Address | The address the client connected to, without the query a 26.4 client may append |
 | `protocol` | uint64 | Client's Minecraft protocol version |
+| `server_address_query` | string | The query a 26.4 client may append to the address (`host?_o=...&_id=...`), after the `?` and as sent; empty if none |
 
 ### `StatusResponse`
 
@@ -290,6 +294,7 @@ message AuthenticationRequest {
     PlayerInfo player = 2;
     bytes shared_secret = 3;
     bytes encoded_public = 4;
+    string server_hash = 5;
 }
 ```
 
@@ -297,8 +302,9 @@ message AuthenticationRequest {
 |-------|------|-------------|
 | `client` | ClientInfo | Client and server addresses, protocol version |
 | `player` | PlayerInfo | Player name and UUID |
-| `shared_secret` | bytes | The encrypted shared secret from the client |
-| `encoded_public` | bytes | The encoded public key |
+| `shared_secret` | bytes | The decrypted shared secret from the client. Empty for 26.4+ clients. |
+| `encoded_public` | bytes | The encoded RSA public key. Empty for 26.4+ clients. |
+| `server_hash` | string | The `serverId` a 26.4+ client derived from the X25519 key exchange and posted to the session server. Empty for older clients, whose hash is computed from `shared_secret` and `encoded_public`. |
 
 ### `AuthenticationResponse`
 

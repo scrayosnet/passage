@@ -1,9 +1,8 @@
 use crate::cookie::Cookie;
-use crate::crypto;
 use crate::router::state::Step;
 use crate::router::{DynRoute, State};
 use anyhow::anyhow;
-use passage_adapters::authentication::Profile;
+use passage_adapters::authentication::{Profile, SessionProof};
 use passage_adapters::{
     AdapterError, AuthenticationAdapter, Client, LocalizationAdapter, Player, ServerStatus,
     StatusAdapter, Target,
@@ -44,7 +43,7 @@ pub(crate) trait ConnRefExt {
     /// selected.
     fn authorize(
         &self,
-        shared_secret: &[u8],
+        proof: &SessionProof<'_>,
     ) -> impl Future<Output = crate::Result<Profile, AdapterError>>;
 
     /// Localizes a key using the localization adapter. The connection state is not updated. Any
@@ -108,19 +107,14 @@ impl ConnRefExt for ConnRef<'_, State> {
             player = %self.player().name,
         ),
     )]
-    async fn authorize(&self, shared_secret: &[u8]) -> crate::Result<Profile, AdapterError> {
+    async fn authorize(&self, proof: &SessionProof<'_>) -> crate::Result<Profile, AdapterError> {
         let route = self
             .route()
             .ok_or(AdapterError::reject_reason("router", "No route selected"))?;
         Span::current().record("adapter", field::display(&route.authentication));
         let profile = route
             .authentication
-            .authenticate(
-                &self.client(),
-                &self.player(),
-                shared_secret,
-                &crypto::ENCODED_PUB,
-            )
+            .authenticate(&self.client(), &self.player(), proof)
             .await?;
         Ok(profile)
     }

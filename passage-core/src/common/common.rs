@@ -72,6 +72,10 @@ pub(crate) const MAX_REPORT_DETAILS: usize = 32;
 /// The maximum number of server links.
 pub(crate) const MAX_SERVER_LINKS: usize = 256;
 
+/// The maximum number of properties a transfer hands on to the next handshake. Their encoded
+/// length is what really bounds them: the handshake host they end up in is 1024 characters.
+pub(crate) const MAX_TRANSFER_PROPERTIES: usize = 256;
+
 /// A 32-byte random token exchanged during the encryption handshake to verify the client.
 pub type VerifyToken = Bytes;
 

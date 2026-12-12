@@ -1,4 +1,5 @@
 use crate::cookie::SessionCookie;
+use crate::crypto::key_exchange::{KeyExchange, SessionKeys};
 use crate::router::{DynRoute, DynRoutes};
 use passage_adapters::{Client, Player};
 use passage_core::common;
@@ -51,11 +52,18 @@ pub enum Step {
 
     /// Waiting for the encryption response.
     Encrypt {
-        /// The token the client has to hand back, encrypted with our public key.
-        verify_token: Bytes,
+        /// What the encryption request opened, which decides what the response has to be.
+        handshake: Handshake,
 
         /// Whether an auth cookie already vouched for the player.
         authenticated: bool,
+    },
+
+    /// Waiting for the client to confirm the options it was asked to apply (26.4+). The client
+    /// reads encrypted from the moment it was asked, and writes encrypted after its confirmation.
+    ApplyOptions {
+        /// The keys encryption is switched on with once the client confirmed.
+        keys: SessionKeys,
     },
 
     /// Waiting for the login to be acknowledged.
@@ -73,6 +81,29 @@ pub enum Step {
 
     /// Nothing more is expected from the client.
     Completed,
+}
+
+/// The encryption handshake an encryption request opened.
+#[derive(Debug)]
+pub enum Handshake {
+    /// The RSA handshake, up to 26.3.
+    Rsa {
+        /// The token the client has to hand back, encrypted with our public key.
+        verify_token: Bytes,
+    },
+
+    /// The X25519 key exchange, from 26.4 on.
+    KeyExchange {
+        /// The server side of the exchange.
+        exchange: KeyExchange,
+
+        /// Whether the client was told to authenticate, which its signature covers.
+        should_authenticate: bool,
+
+        /// The name the client logged in with, which its signature covers. An auth cookie may
+        /// name the player differently.
+        client_name: String,
+    },
 }
 
 impl From<common::State> for Step {

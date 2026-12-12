@@ -4,9 +4,9 @@
 use crate::common::{
     ChatMode, DisplayedSkinParts, KnownPack, MAX_CODE_OF_CONDUCT_LEN, MAX_COOKIE_LEN, MAX_FEATURES,
     MAX_HASH_LEN, MAX_IDENTIFIER_LEN, MAX_KNOWN_PACKS, MAX_LOCALE_LEN, MAX_POST_EFFECTS,
-    MAX_REGISTRY_ENTRIES, MAX_REPORT_DETAILS, MAX_SERVER_LINKS, MAX_TAGS, MAX_URL_LEN, MainHand,
-    Nbt, ParticleStatus, RegistryEntry, ReportDetail, ResourcePackResult, ServerLink, TagRegistry,
-    TextComponent, VarInt, versions,
+    MAX_REGISTRY_ENTRIES, MAX_REPORT_DETAILS, MAX_SERVER_LINKS, MAX_TAGS, MAX_TRANSFER_PROPERTIES,
+    MAX_URL_LEN, MainHand, Nbt, ParticleStatus, RegistryEntry, ReportDetail, ResourcePackResult,
+    ServerLink, TagRegistry, TextComponent, VarInt, versions,
 };
 use crate::wire::{Reader, WireError, Writer};
 use crate::{Packet, Phase, ProtocolVersion};
@@ -380,6 +380,9 @@ pub struct ServerTransferPacket {
     pub host: ByteString,
     /// The port of the server to transfer to.
     pub port: u16,
+    /// The properties the client appends to the host of its handshake with the target, from 26.4
+    /// on. Older clients are sent none.
+    pub properties: Vec<(ByteString, ByteString)>,
 }
 
 impl Packet for ServerTransferPacket {
@@ -388,19 +391,39 @@ impl Packet for ServerTransferPacket {
     const IDS: &'static [(ProtocolVersion, VarInt)] =
         &[(versions::V26_3, 0x0C), (versions::V1_20_5, 0x0B)];
 
-    fn decode(r: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
+    fn decode(r: &mut Reader, version: ProtocolVersion) -> Result<Self, WireError> {
         let host = r.string("host", MAX_URL_LEN)?;
         let port = r.var_int("port")?;
         let port = u16::try_from(port).map_err(|_| WireError::IllegalEnumValue {
             field: "port",
             kind: "port",
         })?;
-        Ok(Self { host, port })
+        let properties = r
+            .gated(version.at_least(versions::V26_4), |r| {
+                r.array("properties", MAX_TRANSFER_PROPERTIES, |r| {
+                    Ok((
+                        r.string("property_key", MAX_URL_LEN)?,
+                        r.string("property_value", MAX_URL_LEN)?,
+                    ))
+                })
+            })?
+            .unwrap_or_default();
+        Ok(Self {
+            host,
+            port,
+            properties,
+        })
     }
 
-    fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
+    fn encode(&self, w: &mut Writer<'_>, version: ProtocolVersion) -> Result<(), WireError> {
         w.string("host", &self.host)?;
         w.var_int(i32::from(self.port));
+        if version.at_least(versions::V26_4) {
+            w.array("properties", &self.properties, |w, (key, value)| {
+                w.string("property_key", key)?;
+                w.string("property_value", value)
+            })?;
+        }
         Ok(())
     }
 }
@@ -989,11 +1012,44 @@ mod tests {
         let packet = ServerTransferPacket {
             host: "mc.justchunks.net".into(),
             port: 25_565,
+            properties: vec![],
         };
         assert_eq!(round_trip(&packet, versions::V1_20_5), packet);
 
         let packet = ServerDisconnectPacket::text("Server full");
         assert_eq!(round_trip(&packet, versions::V1_20_5), packet);
+    }
+
+    #[test]
+    fn transfer_properties_only_exist_from_26_4_on() {
+        let packet = ServerTransferPacket {
+            host: "10.0.0.1".into(),
+            port: 25_566,
+            properties: vec![("_id".into(), "lobby".into())],
+        };
+        assert_eq!(round_trip(&packet, versions::V26_4), packet);
+        assert_eq!(
+            round_trip(&packet, versions::V26_3),
+            ServerTransferPacket {
+                properties: vec![],
+                ..packet.clone()
+            },
+            "an older client is not sent what it cannot read",
+        );
+
+        // No properties still cost the count, and nothing more.
+        let empty = ServerTransferPacket {
+            properties: vec![],
+            ..packet
+        };
+        let len = |version| {
+            let mut buf = BytesMut::new();
+            empty
+                .encode(&mut Writer::new(&mut buf), version)
+                .expect("encodes");
+            buf.len()
+        };
+        assert_eq!(len(versions::V26_4), len(versions::V26_3) + 1);
     }
 
     #[test]
