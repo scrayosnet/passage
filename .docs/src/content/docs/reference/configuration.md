@@ -366,7 +366,7 @@ Static server status from configuration.
 | `description` | string (optional) | `"\"Minecraft Server Transfer Router\""` | MOTD as JSON text component. |
 | `favicon` | string (optional) | Passage logo | Base64-encoded PNG (`data:image/png;base64,...`). |
 | `enforces_secure_chat` | boolean (optional) | `true` | Whether secure chat is enforced. |
-| `preferred_version` | integer | `777` (26.3) | Protocol version shown to clients. |
+| `preferred_version` | integer | `778` (26.4) | Protocol version shown to clients. |
 | `min_version` | integer | `0` | Lowest protocol version reported as compatible in the server list. |
 | `max_version` | integer | `1000` | Highest protocol version reported as compatible in the server list. |
 
@@ -376,7 +376,7 @@ status:
   name: "My Network"
   description: "{\"text\":\"Welcome!\",\"color\":\"gold\"}"
   enforces_secure_chat: true
-  preferred_version: 777
+  preferred_version: 778
   min_version: 766
   max_version: 1000
 ```
@@ -507,7 +507,8 @@ Discovers game servers via [Agones](https://agones.dev/) GameServerAllocation in
 
 **Template variables** (replaced in string fields if they exactly match):
 - `{{ .Client.ProtocolVersion }}` -- client protocol version
-- `{{ .Client.ServerAddress }}` -- server address from handshake
+- `{{ .Client.ServerAddress }}` -- server address from handshake, without the query a 26.4 client may append
+- `{{ .Client.ServerAddressQuery }}` -- that query (`_o=...&_id=...`), after the `?` and as sent; empty if none
 - `{{ .Client.ServerPort }}` -- server port from handshake
 - `{{ .Client.Address }}` -- client IP (with optional proxy protocol)
 - `{{ .Request.TraceId }}` -- OpenTelemetry trace ID

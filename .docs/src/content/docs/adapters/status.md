@@ -20,7 +20,7 @@ routes:
     description: "\"Welcome to our server!\""
     favicon: "data:image/png;base64,..."
     enforces_secure_chat: true
-    preferred_version: 777
+    preferred_version: 778
     min_version: 766
     max_version: 1000
 ```
@@ -33,7 +33,7 @@ routes:
 | `description` | string | `"\"Minecraft Server Transfer Router\""` | MOTD as a JSON text component |
 | `favicon` | string | *(built-in icon)* | Base64-encoded 64x64 PNG (`data:image/png;base64,...`) |
 | `enforces_secure_chat` | bool | `true` | Whether the server enforces secure chat |
-| `preferred_version` | integer | `777` | Protocol version shown in the server list |
+| `preferred_version` | integer | `778` | Protocol version shown in the server list |
 | `min_version` | integer | `0` | Lowest protocol version reported as compatible |
 | `max_version` | integer | `1000` | Highest protocol version reported as compatible |
 
@@ -66,6 +66,7 @@ Some reference points:
 
 | Version | Protocol |
 |---------|----------|
+| 26.4 | `778` |
 | 26.3 | `777` |
 | 26.2 | `776` |
 | 26.1 | `775` |
@@ -90,7 +91,7 @@ The only login that Passage itself rejects on version grounds is one below proto
 reach the configuration phase at all. Those clients receive the
 [`disconnect_unsupported`](/advanced/localization/#disconnect_unsupported) message, whose `{preferred}`
 parameter is filled with this adapter's `name`. Set `name` to the version you want those players to
-install (e.g. `"26.3"`) if you rely on that message.
+install (e.g. `"26.4"`) if you rely on that message.
 :::
 
 ---
@@ -121,7 +122,7 @@ The endpoint must accept a GET request and return JSON matching the Minecraft st
 
 ```json
 {
-  "version": {"name": "My Network", "protocol": 777},
+  "version": {"name": "My Network", "protocol": 778},
   "players": {"online": 42, "max": 100, "sample": []},
   "description": "{\"text\":\"Welcome!\",\"color\":\"gold\"}",
   "favicon": "data:image/png;base64,...",
@@ -175,6 +176,7 @@ The `StatusRequest` includes:
 - `client_address` (Address): The client's network address
 - `server_address` (Address): The address the client connected to
 - `protocol` (uint64): The client's Minecraft protocol version
+- `server_address_query` (string): The query a 26.4 client may append to the server address, empty if none
 
 See the [gRPC Protocol Reference](/reference/grpc-protocol/) for full message definitions and the [Custom gRPC Adapters](/advanced/grpc-adapters/) guide for implementation examples.
 

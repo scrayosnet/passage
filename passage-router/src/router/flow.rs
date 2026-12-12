@@ -12,6 +12,7 @@ use crate::adapter::localization::DynLocalizationAdapter;
 use crate::adapter::status::DynStatusAdapter;
 use crate::cookie::{AuthCookie, Cookie, SessionCookie};
 use crate::crypto;
+use crate::crypto::key_exchange::ClientExchange;
 use crate::router::DynRoute;
 use crate::router::state::State;
 use futures::{SinkExt, StreamExt};
@@ -30,7 +31,7 @@ use passage_core::{Packet, ProtocolVersion, versions};
 use regex::Regex;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::DuplexStream;
 use tokio::task::JoinHandle;
 use tokio_util::codec::Framed;
@@ -49,7 +50,7 @@ const HOST: &str = "mc.justchunks.net";
 /// The conversations below are replayed once per entry. The in-between versions are not padding:
 /// a packet whose ID table names the wrong threshold is correct at the breakpoints on either side
 /// and wrong only in the middle, which is exactly the shape of bug that reaches production.
-const SUPPORTED: std::ops::RangeInclusive<i32> = 766..=777;
+const SUPPORTED: std::ops::RangeInclusive<i32> = 766..=778;
 
 /// One route, answered entirely from memory: no session server, no discovery service.
 fn routes() -> Arc<[Arc<DynRoute>]> {
@@ -110,6 +111,15 @@ fn serve_routes(
     routes: Arc<[Arc<DynRoute>]>,
     secret: Option<&'static [u8]>,
 ) -> (TestClient, JoinHandle<Option<&'static str>>) {
+    serve_for(routes, secret, Options::default().max_lifetime)
+}
+
+/// The same, for a connection that may live no longer than `max_lifetime`.
+fn serve_for(
+    routes: Arc<[Arc<DynRoute>]>,
+    secret: Option<&'static [u8]>,
+    max_lifetime: Option<Duration>,
+) -> (TestClient, JoinHandle<Option<&'static str>>) {
     let (server_io, client_io) = tokio::io::duplex(8192);
     let secret = secret.map(Bytes::from_static);
     let router = Arc::new(crate::router::router().expect("the router builds"));
@@ -122,6 +132,7 @@ fn serve_routes(
         .dispatch(router)
         .config(Options {
             initial_version: ProtocolVersion::UNKNOWN,
+            max_lifetime,
             ..Options::default()
         });
 
@@ -215,6 +226,63 @@ impl TestClient {
             .set_cipher(Box::new(Aes128Cfb8::new(secret).expect("a key")));
     }
 
+    /// Answers the encryption request the way a client of this version does, and returns with the
+    /// connection encrypted: the RSA handshake up to 26.3, the key exchange and the options
+    /// confirmation from 26.4 on.
+    async fn answer_encryption(
+        &mut self,
+        request: &login::ServerEncryptionRequestPacket,
+        name: &str,
+    ) {
+        if !self.version.at_least(versions::V26_4) {
+            let public = crypto::KEY_PAIR.1.clone();
+            let secret = b"0123456789abcdef";
+            self.send(login::ClientEncryptionResponsePacket::Rsa {
+                shared_secret: crypto::encrypt(&public, secret).expect("encrypts").into(),
+                verify_token: crypto::encrypt(&public, &request.verify_token)
+                    .expect("encrypts")
+                    .into(),
+            })
+            .await;
+            // The cipher was queued before the server's next packet, so its half switched at the
+            // same point in the stream.
+            self.encrypt(secret);
+            return;
+        }
+
+        assert!(request.verify_token.is_empty(), "26.4 has no verify token");
+        let exchange = self.key_exchange(request, name);
+        self.send(login::ClientEncryptionResponsePacket::KeyExchange {
+            public_key: exchange.public_key.into(),
+            signature: exchange.signature,
+        })
+        .await;
+
+        // Encryption is only switched on once the server asks, and the request is in the clear.
+        let apply = self.expect::<login::ServerApplyOptionsPacket>().await;
+        assert_eq!(apply.options, login::ConnectionOptions::ENCRYPTION);
+        self.send(login::ClientOptionsAppliedPacket).await;
+        self.framed
+            .codec_mut()
+            .set_cipher(Box::new(exchange.cipher));
+    }
+
+    /// The client side of a 26.4 key exchange against `request`.
+    fn key_exchange(
+        &self,
+        request: &login::ServerEncryptionRequestPacket,
+        name: &str,
+    ) -> ClientExchange {
+        assert_eq!(request.server_id, crypto::key_exchange::SERVER_NAME);
+        ClientExchange::answer(
+            &request.public_key,
+            request.salt.expect("26.4 sends a salt"),
+            name,
+            self.version.get(),
+            request.should_authenticate,
+        )
+    }
+
     /// Asserts the server hung up.
     async fn expect_eof(&mut self) {
         assert!(
@@ -289,11 +357,17 @@ async fn a_login_runs_to_the_transfer_packet(version: ProtocolVersion) {
     let (mut client, served) = serve();
     client.version = version;
 
-    // Handshake and login start, in the clear.
+    // Handshake and login start, in the clear. A 26.4 client may append properties to the host,
+    // which neither the route nor the session may take for part of it.
+    let address = if version.at_least(versions::V26_4) {
+        format!("{HOST}?_o={HOST}:25565&_id=lobby")
+    } else {
+        HOST.to_owned()
+    };
     client
         .send(handshake::ClientIntentionPacket {
             protocol_version: version,
-            server_address: HOST.into(),
+            server_address: address.as_str().into(),
             server_port: 25_565,
             next_state: Intent::Login,
         })
@@ -305,34 +379,23 @@ async fn a_login_runs_to_the_transfer_packet(version: ProtocolVersion) {
         })
         .await;
 
-    // The encryption request carries the token the client has to hand back, and the public key it
-    // is encrypted with.
+    // Up to 26.3, the encryption request carries the token the client has to hand back, and the
+    // public key it is encrypted with. From 26.4 on, it opens a key exchange instead.
     let encryption = client
         .expect::<login::ServerEncryptionRequestPacket>()
         .await;
-    assert!(
-        !encryption.verify_token.is_empty(),
-        "the client has nothing to answer with otherwise",
+    assert_eq!(
+        encryption.verify_token.is_empty(),
+        version.at_least(versions::V26_4),
+        "only an RSA client has a token to answer with",
     );
     assert!(
         !encryption.should_authenticate,
         "the route authenticates nobody, so the client must not be sent to Mojang",
     );
 
-    let public = crypto::KEY_PAIR.1.clone();
-    let secret = b"0123456789abcdef";
-    client
-        .send(login::ClientEncryptionResponsePacket {
-            shared_secret: crypto::encrypt(&public, secret).expect("encrypts").into(),
-            verify_token: crypto::encrypt(&public, &encryption.verify_token)
-                .expect("encrypts")
-                .into(),
-        })
-        .await;
-
-    // Everything from here is AES-128-CFB8, in both directions. The cipher was queued before the
-    // packet below, so the server's half switched at the same point in the stream.
-    client.encrypt(secret);
+    // Everything from here is AES-128-CFB8, in both directions.
+    client.answer_encryption(&encryption, "Hydrofin").await;
 
     // The session cookie is asked for once the connection is private. This client has none.
     let request = client.expect::<login::ServerCookieRequestPacket>().await;
@@ -419,17 +482,7 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
     let encryption = client
         .expect::<login::ServerEncryptionRequestPacket>()
         .await;
-    let public = crypto::KEY_PAIR.1.clone();
-    let secret = b"0123456789abcdef";
-    client
-        .send(login::ClientEncryptionResponsePacket {
-            shared_secret: crypto::encrypt(&public, secret).expect("encrypts").into(),
-            verify_token: crypto::encrypt(&public, &encryption.verify_token)
-                .expect("encrypts")
-                .into(),
-        })
-        .await;
-    client.encrypt(secret);
+    client.answer_encryption(&encryption, "Hydrofin").await;
 
     // The session this client was given on an earlier hop, under a hostname that is not this one.
     let presented = SessionCookie {
@@ -491,11 +544,19 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
 
 #[tokio::test]
 async fn a_transfer_with_a_valid_auth_cookie_skips_authentication() {
+    // From 26.4 on the client signs the key exchange with the name it sent, not the cookie's.
+    for version in [versions::V26_3, versions::V26_4] {
+        transfer_with_a_valid_auth_cookie(version).await;
+    }
+}
+
+async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
     let (mut client, served) = serve_with(Some(SECRET));
+    client.version = version;
 
     client
         .send(handshake::ClientIntentionPacket {
-            protocol_version: versions::V26_3,
+            protocol_version: version,
             server_address: HOST.into(),
             server_port: 25_565,
             next_state: Intent::Transfer,
@@ -542,17 +603,7 @@ async fn a_transfer_with_a_valid_auth_cookie_skips_authentication() {
         "the cookie is what vouches for this player",
     );
 
-    let public = crypto::KEY_PAIR.1.clone();
-    let secret = b"0123456789abcdef";
-    client
-        .send(login::ClientEncryptionResponsePacket {
-            shared_secret: crypto::encrypt(&public, secret).expect("encrypts").into(),
-            verify_token: crypto::encrypt(&public, &encryption.verify_token)
-                .expect("encrypts")
-                .into(),
-        })
-        .await;
-    client.encrypt(secret);
+    client.answer_encryption(&encryption, "Impostor").await;
 
     let request = client.expect::<login::ServerCookieRequestPacket>().await;
     assert_eq!(request.key, SessionCookie::KEY);
@@ -609,7 +660,7 @@ async fn a_packet_that_is_not_what_the_step_waits_for_is_refused() {
         })
         .await;
     client
-        .send(login::ClientEncryptionResponsePacket {
+        .send(login::ClientEncryptionResponsePacket::Rsa {
             shared_secret: Bytes::from_static(b"nonsense"),
             verify_token: Bytes::from_static(b"nonsense"),
         })
@@ -756,7 +807,7 @@ async fn a_second_encryption_response_cannot_arrive_during_authentication() {
         .await;
     let public = crypto::KEY_PAIR.1.clone();
     let secret = b"0123456789abcdef";
-    let response = login::ClientEncryptionResponsePacket {
+    let response = login::ClientEncryptionResponsePacket::Rsa {
         shared_secret: crypto::encrypt(&public, secret).expect("encrypts").into(),
         verify_token: crypto::encrypt(&public, &encryption.verify_token)
             .expect("encrypts")
@@ -877,4 +928,257 @@ async fn the_client_is_only_sent_to_mojang_when_the_route_will_check_the_answer(
     release.release();
     drop(client);
     let _ = served.await;
+}
+
+/// The session hashes an authentication adapter was asked to check, in order.
+type Hashes = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// The route of [`routes`], but with an authentication adapter that holds until released, and
+/// records the session hash it was asked to check.
+fn held_authentication() -> (Arc<[Arc<DynRoute>]>, crate::adapter::held::Release, Hashes) {
+    let profile = Profile {
+        id: Uuid::from_u128(7),
+        name: "Hydrofin".into(),
+        properties: Vec::new(),
+        profile_actions: Vec::new(),
+    };
+    let (authentication, release) = HeldAuthenticationAdapter::new(profile);
+    let hashes = authentication.hashes();
+    let routes = routes_with(
+        DynStatusAdapter::Fixed(FixedStatusAdapter::new(
+            None,
+            versions::V26_4,
+            versions::V1_20_5,
+            versions::V26_4,
+        )),
+        DynAuthenticationAdapter::Held(authentication),
+    );
+    (routes, release, hashes)
+}
+
+/// Opens a 26.4 login and stops at the encryption request.
+async fn awaiting_the_key_exchange(
+    routes: Arc<[Arc<DynRoute>]>,
+) -> (
+    TestClient,
+    JoinHandle<Option<&'static str>>,
+    login::ServerEncryptionRequestPacket,
+) {
+    let (mut client, served) = serve_routes(routes, None);
+    client.version = versions::V26_4;
+    client
+        .send(handshake::ClientIntentionPacket {
+            protocol_version: versions::V26_4,
+            server_address: HOST.into(),
+            server_port: 25_565,
+            next_state: Intent::Login,
+        })
+        .await;
+    client
+        .send(login::ClientLoginStartPacket {
+            name: "Hydrofin".into(),
+            uuid: Uuid::from_u128(7),
+        })
+        .await;
+    let encryption = client
+        .expect::<login::ServerEncryptionRequestPacket>()
+        .await;
+    (client, served, encryption)
+}
+
+#[tokio::test]
+async fn a_26_4_client_is_asked_to_encrypt_only_once_the_session_server_vouched_for_it() {
+    // The session server is asked with the hash both sides derived from the key exchange, and the
+    // options that switch encryption on only follow its answer -- in the clear, as the client does
+    // not read encrypted before it is asked to.
+    let (routes, release, hashes) = held_authentication();
+    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+    assert!(encryption.should_authenticate);
+
+    let exchange = client.key_exchange(&encryption, "Hydrofin");
+    client
+        .send(login::ClientEncryptionResponsePacket::KeyExchange {
+            public_key: exchange.public_key.into(),
+            signature: exchange.signature,
+        })
+        .await;
+    release.release();
+
+    let apply = client.expect::<login::ServerApplyOptionsPacket>().await;
+    assert_eq!(apply.options, login::ConnectionOptions::ENCRYPTION);
+    assert_eq!(
+        *hashes.lock().expect("not poisoned"),
+        vec![exchange.server_hash],
+        "the session server is asked about the hash the client posted",
+    );
+
+    // Encrypted from here, in both directions, with a key and IV of each direction's own.
+    client.send(login::ClientOptionsAppliedPacket).await;
+    client
+        .framed
+        .codec_mut()
+        .set_cipher(Box::new(exchange.cipher));
+    let request = client.expect::<login::ServerCookieRequestPacket>().await;
+    assert_eq!(request.key, SessionCookie::KEY);
+    served.abort();
+}
+
+#[tokio::test]
+async fn a_26_4_client_that_times_out_while_applying_the_options_is_told_so_encrypted() {
+    // Once asked to apply the options, the client reads encrypted, so a farewell in that window
+    // has to be encrypted as well.
+    let (mut client, served) = serve_for(routes(), None, Some(Duration::from_millis(1_200)));
+    client.version = versions::V26_4;
+    client
+        .send(handshake::ClientIntentionPacket {
+            protocol_version: versions::V26_4,
+            server_address: HOST.into(),
+            server_port: 25_565,
+            next_state: Intent::Login,
+        })
+        .await;
+    client
+        .send(login::ClientLoginStartPacket {
+            name: "Hydrofin".into(),
+            uuid: Uuid::from_u128(7),
+        })
+        .await;
+    let encryption = client
+        .expect::<login::ServerEncryptionRequestPacket>()
+        .await;
+    let exchange = client.key_exchange(&encryption, "Hydrofin");
+    client
+        .send(login::ClientEncryptionResponsePacket::KeyExchange {
+            public_key: exchange.public_key.into(),
+            signature: exchange.signature,
+        })
+        .await;
+    client.expect::<login::ServerApplyOptionsPacket>().await;
+
+    // The client never confirms, and the deadline runs out.
+    client
+        .framed
+        .codec_mut()
+        .set_cipher(Box::new(exchange.cipher));
+    let disconnect = client.expect::<login::ServerDisconnectPacket>().await;
+    assert_eq!(
+        disconnect,
+        login::ServerDisconnectPacket::text("disconnect_timeout")
+    );
+    assert_eq!(served.await.expect("joins"), Some("disconnect_timeout"));
+}
+
+#[tokio::test]
+async fn adapters_see_the_host_and_the_query_of_a_26_4_client_apart() {
+    // Adapters are written against the host, as they were before 26.4, and are handed what the
+    // client appended to it on its own.
+    let (authentication, release) = HeldAuthenticationAdapter::new(Profile {
+        id: Uuid::from_u128(7),
+        name: "Hydrofin".into(),
+        properties: Vec::new(),
+        profile_actions: Vec::new(),
+    });
+    let clients = authentication.clients();
+    let (mut client, served) = serve_routes(
+        routes_with(
+            DynStatusAdapter::Fixed(FixedStatusAdapter::new(
+                None,
+                versions::V26_4,
+                versions::V1_20_5,
+                versions::V26_4,
+            )),
+            DynAuthenticationAdapter::Held(authentication),
+        ),
+        None,
+    );
+    client.version = versions::V26_4;
+    let query = format!("_o={HOST}:25565&_id=lobby");
+    client
+        .send(handshake::ClientIntentionPacket {
+            protocol_version: versions::V26_4,
+            server_address: format!("{HOST}?{query}").as_str().into(),
+            server_port: 25_565,
+            next_state: Intent::Login,
+        })
+        .await;
+    client
+        .send(login::ClientLoginStartPacket {
+            name: "Hydrofin".into(),
+            uuid: Uuid::from_u128(7),
+        })
+        .await;
+    let encryption = client
+        .expect::<login::ServerEncryptionRequestPacket>()
+        .await;
+    let exchange = client.key_exchange(&encryption, "Hydrofin");
+    client
+        .send(login::ClientEncryptionResponsePacket::KeyExchange {
+            public_key: exchange.public_key.into(),
+            signature: exchange.signature,
+        })
+        .await;
+    release.release();
+    client.expect::<login::ServerApplyOptionsPacket>().await;
+
+    let clients = clients.lock().expect("not poisoned");
+    let [seen] = clients.as_slice() else {
+        panic!("the adapter is asked once, not {} times", clients.len());
+    };
+    assert_eq!(seen.server_address, HOST);
+    assert_eq!(seen.server_address_query, query.as_str());
+    drop(clients);
+    served.abort();
+}
+
+#[tokio::test]
+async fn a_26_4_client_with_a_forged_signature_is_told_so_in_the_clear() {
+    // Nothing is encrypted before the options are applied, so the refusal is readable -- unlike
+    // the RSA handshake, where the client already encrypts when it could be refused.
+    let (routes, release, hashes) = held_authentication();
+    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+
+    let mut exchange = client.key_exchange(&encryption, "Hydrofin");
+    exchange.signature[0] ^= 1;
+    client
+        .send(login::ClientEncryptionResponsePacket::KeyExchange {
+            public_key: exchange.public_key.into(),
+            signature: exchange.signature,
+        })
+        .await;
+
+    let disconnect = client.expect::<login::ServerDisconnectPacket>().await;
+    assert_eq!(
+        disconnect,
+        login::ServerDisconnectPacket::text("disconnect_invalid_session"),
+    );
+    client.expect_eof().await;
+    assert_eq!(served.await.expect("no panic"), None);
+    assert!(
+        hashes.lock().expect("not poisoned").is_empty(),
+        "a forged exchange never reaches the session server",
+    );
+    release.release();
+}
+
+#[tokio::test]
+async fn a_26_4_client_cannot_answer_with_the_rsa_handshake() {
+    // The shape of the response follows the version, so an RSA answer from a 26.4 client is not
+    // even read as one: the key it would decode as is no X25519 key.
+    let (routes, release, _) = held_authentication();
+    let (mut client, served, _) = awaiting_the_key_exchange(routes).await;
+    client
+        .send_as(
+            0x01,
+            login::ClientEncryptionResponsePacket::KeyExchange {
+                public_key: Bytes::from_static(b"nonsense"),
+                signature: [0; login::KEY_EXCHANGE_SIGNATURE_LEN],
+            },
+        )
+        .await;
+    client.expect_eof().await;
+    assert_eq!(
+        served.await.expect("no panic"),
+        Some("invalid_key_exchange")
+    );
+    release.release();
 }

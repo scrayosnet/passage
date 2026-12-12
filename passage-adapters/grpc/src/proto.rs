@@ -193,6 +193,7 @@ impl From<Client> for ClientInfo {
                 port: u32::from(value.server_port),
             }),
             protocol_version: value.protocol_version.get() as u64,
+            server_address_query: value.server_address_query.to_string(),
         }
     }
 }

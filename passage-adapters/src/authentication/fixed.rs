@@ -1,4 +1,4 @@
-use crate::authentication::{AuthenticationAdapter, Profile};
+use crate::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use crate::{Client, Player, error::Result, metrics, reject_reason};
 use tokio::time::Instant;
 use tracing::trace;
@@ -34,8 +34,7 @@ impl AuthenticationAdapter for FixedAuthenticationAdapter {
         &self,
         _client: &Client,
         _player: &Player,
-        _shared_secret: &[u8],
-        _encoded_public: &[u8],
+        _proof: &SessionProof<'_>,
     ) -> Result<Profile> {
         trace!("authenticating fixed profile");
         metrics::adapter_duration::record(ADAPTER_TYPE, Instant::now());
