@@ -1,9 +1,10 @@
 use crate::cookie::{AuthCookie, Cookie, SessionCookie};
-use crate::router::state::{State, Step};
+use crate::crypto::key_exchange::{self, KeyExchange};
+use crate::router::state::{Handshake, State, Step};
 use crate::router::utils::{ConnRefExt, user_hash};
 use crate::{crypto, metrics};
 use anyhow::{Context, anyhow};
-use passage_adapters::authentication::AuthenticationAdapter;
+use passage_adapters::authentication::{AuthenticationAdapter, SessionProof};
 use passage_core::codec::{Aes128Cfb8, SECRET_LEN};
 use passage_core::connection::{ConnRef, DispatchError};
 use passage_core::packet::{configuration, handshake, login, status};
@@ -138,6 +139,11 @@ async fn farewell(
     conn.with(|c| {
         // A cancelled shutdown token would otherwise refuse the write it caused.
         c.detach();
+        // A 26.4 client asked to apply the options already reads encrypted.
+        if let Step::ApplyOptions { keys } = &c.state.step {
+            let cipher = keys.cipher();
+            c.encrypt(Box::new(cipher));
+        }
         match phase {
             Phase::Login => c.send(login::ServerDisconnectPacket::text(message))?,
             _ => c.send(configuration::ServerDisconnectPacket::text(message))?,
@@ -178,9 +184,12 @@ pub(crate) async fn on_handshake_intention_packet(
         c.set_phase(packet.next_state.into());
 
         // Update the custom state.
-        c.state.find_route(&packet.server_address);
+        // A 26.4 client may append properties to the host, which no route or adapter is written
+        // against: they are kept apart.
+        c.state.find_route(packet.host());
         c.state.client.protocol_version = packet.protocol_version;
-        c.state.client.server_address = packet.server_address;
+        c.state.client.server_address = packet.host().into();
+        c.state.client.server_address_query = packet.query().into();
         c.state.client.server_port = packet.server_port;
 
         let span = Span::current();
@@ -486,18 +495,40 @@ pub(crate) async fn on_login_login_start(
         .route()
         .is_none_or(|route| route.authentication.requires_session());
 
-    // Send the encryption message.
-    let verify_token = crypto::generate_token()
-        .map_err(|err| DispatchError::internal("verify_token_error", err))?;
-    conn.with(|c| {
-        c.send(login::ServerEncryptionRequestPacket {
+    // Send the encryption message: an X25519 key exchange from 26.4 on, RSA before.
+    let should_authenticate = !authenticated && requires_session;
+    let (request, handshake) = if conn.version().at_least(versions::V26_4) {
+        let exchange = KeyExchange::generate()
+            .map_err(|err| DispatchError::internal("key_exchange_error", err))?;
+        let request = login::ServerEncryptionRequestPacket {
+            server_id: key_exchange::SERVER_NAME.into(),
+            public_key: exchange.encoded_public().into(),
+            verify_token: Bytes::new(),
+            should_authenticate,
+            salt: Some(exchange.salt()),
+        };
+        let handshake = Handshake::KeyExchange {
+            exchange,
+            should_authenticate,
+            client_name: packet.name.to_string(),
+        };
+        (request, handshake)
+    } else {
+        let verify_token = crypto::generate_token()
+            .map_err(|err| DispatchError::internal("verify_token_error", err))?;
+        let request = login::ServerEncryptionRequestPacket {
             server_id: ByteString::new(),
             public_key: crypto::ENCODED_PUB.clone(),
             verify_token: verify_token.clone(),
-            should_authenticate: !authenticated && requires_session,
-        })?;
+            should_authenticate,
+            salt: None,
+        };
+        (request, Handshake::Rsa { verify_token })
+    };
+    conn.with(|c| {
+        c.send(request)?;
         c.state.step = Step::Encrypt {
-            verify_token,
+            handshake,
             authenticated,
         };
         Ok::<_, DispatchError>(())
@@ -511,25 +542,78 @@ pub(crate) async fn on_login_login_start(
     fields(
         conn.protocol = ?conn.version(),
         conn.phase = ?conn.phase(),
-        packet.shared_secret.length = packet.shared_secret.len(),
-        packet.verify_token.length = packet.verify_token.len(),
     )
 )]
 pub(crate) async fn on_login_encryption_response(
     conn: ConnRef<'_, State>,
     packet: login::ClientEncryptionResponsePacket,
 ) -> crate::Result<(), DispatchError> {
-    // Ensure that the connection is in the right state. The step contains the generated verify-token
-    // and the authentication status.
-    let (verify_token, authenticated) = conn.with(|c| {
-        let expected = expect_step!(c, Step::Encrypt { verify_token, authenticated } => (verify_token, authenticated))?;
+    // Ensure that the connection is in the right state. The step contains what the encryption
+    // request opened and the authentication status.
+    let (handshake, authenticated) = conn.with(|c| {
+        let expected = expect_step!(c, Step::Encrypt { handshake, authenticated } => (handshake, authenticated))?;
         Ok::<_, DispatchError>(expected)
     })?;
 
+    match (handshake, packet) {
+        (
+            Handshake::Rsa { verify_token },
+            login::ClientEncryptionResponsePacket::Rsa {
+                shared_secret,
+                verify_token: encrypted_verify_token,
+            },
+        ) => {
+            rsa_handshake(
+                conn,
+                &verify_token,
+                &shared_secret,
+                &encrypted_verify_token,
+                authenticated,
+            )
+            .await
+        }
+        (
+            Handshake::KeyExchange {
+                exchange,
+                should_authenticate,
+                client_name,
+            },
+            login::ClientEncryptionResponsePacket::KeyExchange {
+                public_key,
+                signature,
+            },
+        ) => {
+            key_exchange(
+                conn,
+                &exchange,
+                should_authenticate,
+                &client_name,
+                &public_key,
+                &signature,
+                authenticated,
+            )
+            .await
+        }
+        (handshake, _) => Err(DispatchError::peer(
+            "unexpected_encryption_response",
+            anyhow!("the encryption response does not answer the {handshake:?} handshake"),
+        )),
+    }
+}
+
+/// The RSA handshake of clients up to 26.3: the client encrypts from the moment it sent its
+/// response, so the connection is encrypted before anything else is said.
+async fn rsa_handshake(
+    conn: ConnRef<'_, State>,
+    verify_token: &[u8],
+    shared_secret: &[u8],
+    encrypted_verify_token: &[u8],
+    authenticated: bool,
+) -> crate::Result<(), DispatchError> {
     // Decrypt the shared secret and the verify-token.
-    let shared_secret = crypto::decrypt(&crypto::KEY_PAIR.0, &packet.shared_secret)
+    let shared_secret = crypto::decrypt(&crypto::KEY_PAIR.0, shared_secret)
         .map_err(|err| DispatchError::internal("shared_secret_decrypt_error", err))?;
-    let decrypted_verify_token = crypto::decrypt(&crypto::KEY_PAIR.0, &packet.verify_token)
+    let decrypted_verify_token = crypto::decrypt(&crypto::KEY_PAIR.0, encrypted_verify_token)
         .map_err(|err| DispatchError::internal("verify_token_decrypt_error", err))?;
 
     // Encrypt the connection either way: the client starts encrypting the moment it sent the
@@ -549,49 +633,137 @@ pub(crate) async fn on_login_encryption_response(
     // a disconnect packet. It is possible that the client cannot decrypt it, but that's still better
     // than just closing the connection.
     trace!("verifying verify token");
-    if !crypto::verify_token(&verify_token, &decrypted_verify_token) {
-        let message = conn.localize("disconnect_invalid_session", &[]).await;
+    if !crypto::verify_token(verify_token, &decrypted_verify_token) {
         debug!("received invalid verify token, closing connection");
-        return conn.with(|c| {
-            c.state.step = Step::Completed;
-            c.send(login::ServerDisconnectPacket::text(message))?;
-            c.close();
-            Ok(())
-        });
+        return refuse(conn, "disconnect_invalid_session").await;
     }
 
     // If the client is not authenticated, then we need to fetch the profile. We skip it if the auth
     // cookie is present (and valid).
     if !authenticated {
-        // Get the profile from the route adapters. If the authentication request is rejected, then
-        // the connection is closed with a disconnect packet. At this point, we only have to stop the
-        // handler execution.
-        let profile = match conn.authorize(&shared_secret).await {
-            Ok(profile) => profile,
-            Err(err) => {
-                let reason = err.reason().unwrap_or("disconnect_unauthenticated");
-                if err.is_rejected() {
-                    debug!(reason, err = %err, "the player was not authenticated");
-                } else {
-                    warn!(err = %err, "profile adapter error");
-                }
-                let message = conn.localize(reason, &[]).await;
-                return conn.with(|c| {
-                    c.state.step = Step::Completed;
-                    c.send(login::ServerDisconnectPacket::text(message))?;
-                    c.close();
-                    Ok(())
-                });
-            }
+        let proof = SessionProof::Rsa {
+            shared_secret: &shared_secret,
+            encoded_public: &crypto::ENCODED_PUB,
         };
-        debug!(player = %profile.name, id = %profile.id, "authenticated the player");
-        conn.with(|c| {
-            c.state.player.name = profile.name.to_string();
-            c.state.player.id = profile.id;
-            c.state.player.profile_properties = profile.properties;
-        });
+        if !authorize(conn, &proof).await? {
+            return Ok(());
+        }
+    }
+    complete_login(conn).await
+}
+
+/// The X25519 key exchange of clients from 26.4 on. Nothing is encrypted yet: the session server
+/// has to vouch for the player first, and only then is the client asked to switch encryption on.
+async fn key_exchange(
+    conn: ConnRef<'_, State>,
+    exchange: &KeyExchange,
+    should_authenticate: bool,
+    client_name: &str,
+    public_key: &[u8],
+    signature: &[u8],
+    authenticated: bool,
+) -> crate::Result<(), DispatchError> {
+    let protocol = conn.with(|c| c.state.client.protocol_version.get());
+    let keys = exchange
+        .derive(public_key, client_name, protocol, should_authenticate)
+        .map_err(|err| DispatchError::peer("invalid_key_exchange", err))?;
+
+    // The signature proves the client derived the same keys from the same exchange. Everything is
+    // still in the clear, so the disconnect is readable either way.
+    trace!("verifying key exchange signature");
+    if !keys.verify(signature) {
+        debug!("received invalid key exchange signature, closing connection");
+        return refuse(conn, "disconnect_invalid_session").await;
     }
 
+    if !authenticated {
+        let proof = SessionProof::KeyExchange {
+            server_hash: keys.server_hash(),
+        };
+        if !authorize(conn, &proof).await? {
+            return Ok(());
+        }
+    }
+
+    // Ask the client to switch encryption on. It reads encrypted from here, and writes encrypted
+    // once it confirmed -- which is when this side switches as well.
+    conn.with(|c| {
+        c.send(login::ServerApplyOptionsPacket {
+            options: login::ConnectionOptions::ENCRYPTION,
+        })?;
+        c.state.step = Step::ApplyOptions { keys };
+        Ok(())
+    })
+}
+
+#[instrument(
+    level = "info",
+    skip_all,
+    fields(
+        conn.protocol = ?conn.version(),
+        conn.phase = ?conn.phase(),
+    )
+)]
+pub(crate) async fn on_login_options_applied(
+    conn: ConnRef<'_, State>,
+    packet: login::ClientOptionsAppliedPacket,
+) -> crate::Result<(), DispatchError> {
+    _ = packet;
+    // The confirmation is the client's last packet in the clear, and it sends nothing else until
+    // it is answered, so both directions switch here.
+    conn.with(|c| {
+        let keys = expect_step!(c, Step::ApplyOptions { keys } => keys)?;
+        c.encrypt(Box::new(keys.cipher()));
+        Ok::<_, DispatchError>(())
+    })?;
+    complete_login(conn).await
+}
+
+/// Asks the route's authentication adapter who the player is, and takes the answer as the player of
+/// this connection. A player that is turned away is told so, and `false` is returned: the
+/// connection is closing, and the handler has nothing left to do.
+async fn authorize(
+    conn: ConnRef<'_, State>,
+    proof: &SessionProof<'_>,
+) -> crate::Result<bool, DispatchError> {
+    // Get the profile from the route adapters. If the authentication request is rejected, then the
+    // connection is closed with a disconnect packet.
+    let profile = match conn.authorize(proof).await {
+        Ok(profile) => profile,
+        Err(err) => {
+            let reason = err.reason().unwrap_or("disconnect_unauthenticated");
+            if err.is_rejected() {
+                debug!(reason, err = %err, "the player was not authenticated");
+            } else {
+                warn!(err = %err, "profile adapter error");
+            }
+            refuse(conn, reason).await?;
+            return Ok(false);
+        }
+    };
+    debug!(player = %profile.name, id = %profile.id, "authenticated the player");
+    conn.with(|c| {
+        c.state.player.name = profile.name.to_string();
+        c.state.player.id = profile.id;
+        c.state.player.profile_properties = profile.properties;
+    });
+    Ok(true)
+}
+
+/// Turns the player away during the login with a localized `reason`, and closes the connection.
+async fn refuse(conn: ConnRef<'_, State>, reason: &str) -> crate::Result<(), DispatchError> {
+    let message = conn.localize(reason, &[]).await;
+    conn.with(|c| {
+        c.state.step = Step::Completed;
+        c.send(login::ServerDisconnectPacket::text(message))?;
+        c.close();
+        Ok(())
+    })
+}
+
+/// Completes the login of a player whose connection is encrypted and whose identity is settled:
+/// the session it belongs to, and the login success.
+async fn complete_login(conn: ConnRef<'_, State>) -> crate::Result<(), DispatchError> {
     // Who the connection belongs to is settled from here on, so it goes on the connection span and
     // not on this handler: that is the span an operator follows, and this one is nested under it.
     // `user.hash` is written alongside the UUID rather than instead of it, because it is what a
@@ -639,6 +811,7 @@ pub(crate) async fn on_login_encryption_response(
             properties: c.state.player.profile_properties.clone(),
             strict_error_handling: Some(true),
             session_id: Some(session.id),
+            options: None,
         })?;
         c.state.session = Some(session);
         c.state.step = Step::LoginAck;
@@ -760,6 +933,7 @@ pub(crate) async fn on_login_login_acknowledged(
         c.send(configuration::ServerTransferPacket {
             host: target.address.ip().to_string().as_str().into(),
             port: target.address.port(),
+            properties: vec![],
         })?;
         c.close();
         info!(

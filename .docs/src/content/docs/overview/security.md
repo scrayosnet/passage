@@ -146,6 +146,38 @@ Passage → Player: Login Success {
 
 Connection is now fully authenticated and encrypted.
 
+### Minecraft 26.4 and Later
+
+From 26.4 (protocol `778`) on, the RSA handshake above is replaced by an X25519 key exchange. Passage
+picks the flow by the client's protocol version, so clients from 1.20.5 to 26.3 keep using the RSA
+handshake unchanged.
+
+```
+Passage → Player: Encryption Request {
+    salt: <random 64-bit value>,
+    server_id: "server",
+    public_key: <fresh X25519 key per login, X.509 encoded>,
+    should_authenticate: <false if an auth cookie or the route already vouches for the player>
+}
+Player → Passage: Encryption Response {
+    public_key: <client's X25519 key>,
+    signature: <HMAC-SHA256 over the exchange>
+}
+```
+
+1. Both sides derive the shared secret with X25519, and from it with HKDF-SHA256 a separate AES key
+   per direction plus two HMAC keys. The IVs are derived from the signature.
+2. Passage checks the client's signature. It covers the protocol version, salt, both keys, both names
+   and the `should_authenticate` flag, so a client that saw anything else is refused.
+3. The `serverId` for the session server is a base32hex HMAC of both keys, which the client and
+   Passage derive the same way. Authentication adapters receive it instead of the shared secret.
+4. Only once the player is authenticated does Passage send `Apply Options` with the encryption flag.
+   The client confirms with `Options Applied`, and from then on both directions are encrypted with
+   AES-128-CFB8, each with its own key and IV.
+
+Until that point the connection is unencrypted, so a refusal during authentication is readable by the
+client.
+
 ## Cryptographic Details
 
 ### RSA Key Generation

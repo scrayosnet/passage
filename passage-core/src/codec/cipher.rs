@@ -51,10 +51,22 @@ impl Aes128Cfb8 {
     #[must_use]
     pub fn new(secret: &[u8]) -> Option<Self> {
         let secret: &[u8; SECRET_LEN] = secret.try_into().ok()?;
-        Some(Self {
-            encrypt: Encryptor::new(secret.into(), secret.into()),
-            decrypt: Decryptor::new(secret.into(), secret.into()),
-        })
+        Some(Self::with_keys(secret, secret, secret, secret))
+    }
+
+    /// Creates the cipher from a separate key and IV per direction, as the 26.4 key exchange
+    /// derives them: `encrypt_*` for the bytes this side writes, `decrypt_*` for those it reads.
+    #[must_use]
+    pub fn with_keys(
+        encrypt_key: &[u8; SECRET_LEN],
+        encrypt_iv: &[u8; SECRET_LEN],
+        decrypt_key: &[u8; SECRET_LEN],
+        decrypt_iv: &[u8; SECRET_LEN],
+    ) -> Self {
+        Self {
+            encrypt: Encryptor::new(encrypt_key.into(), encrypt_iv.into()),
+            decrypt: Decryptor::new(decrypt_key.into(), decrypt_iv.into()),
+        }
     }
 }
 
@@ -141,6 +153,32 @@ mod tests {
         server.encrypt(&mut second);
         client.decrypt(&mut second);
         assert_eq!(&second, b"transfer");
+    }
+
+    #[test]
+    fn separate_keys_pair_one_sides_encryption_with_the_others_decryption() {
+        // From 26.4 on, each direction has its own key and IV: what the server encrypts with its
+        // outbound pair, the client decrypts with the same pair as its inbound one.
+        let (out_key, out_iv) = (b"server-to-client", b"s2c-iv-123456789");
+        let (in_key, in_iv) = (b"client-to-server", b"c2s-iv-123456789");
+        let mut server = Aes128Cfb8::with_keys(out_key, out_iv, in_key, in_iv);
+        let mut client = Aes128Cfb8::with_keys(in_key, in_iv, out_key, out_iv);
+
+        let mut outbound = *b"cookie request";
+        server.encrypt(&mut outbound);
+        client.decrypt(&mut outbound);
+        assert_eq!(&outbound, b"cookie request");
+
+        let mut inbound = *b"cookie response";
+        client.encrypt(&mut inbound);
+        let mut copy = inbound;
+        server.decrypt(&mut inbound);
+        assert_eq!(&inbound, b"cookie response");
+
+        // The directions really differ: the outbound pair does not read the inbound stream.
+        let mut wrong = Aes128Cfb8::with_keys(in_key, in_iv, out_key, out_iv);
+        wrong.decrypt(&mut copy);
+        assert_ne!(&copy, b"cookie response");
     }
 
     #[test]

@@ -14,6 +14,8 @@ ignore = [
     "RUSTSEC-2024-0449",
     # astral-tokio-tar is unmaintained, but testcontainers (tests only) still depends on it
     "RUSTSEC-2026-0440",
+    # only affects kube's openssl-tls connector, while passage uses rustls-tls
+    "RUSTSEC-2026-0600",
 ]
 
 [licenses]

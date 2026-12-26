@@ -20,6 +20,14 @@ pub enum Error {
     /// The shared secret is invalid.
     #[error("authentication request failed: {0}")]
     InvalidCipherLength(#[from] cfb8::cipher::InvalidLength),
+
+    /// The client's key of the 26.4 key exchange is not a usable X25519 key.
+    #[error("the client sent an invalid X25519 public key")]
+    InvalidPublicKey,
+
+    /// The keys of the 26.4 key exchange could not be derived.
+    #[error("failed to derive the session keys")]
+    KeyDerivation,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

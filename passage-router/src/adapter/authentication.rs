@@ -1,6 +1,6 @@
 use crate::config;
 use passage_adapters::authentication::fixed::FixedAuthenticationAdapter;
-use passage_adapters::authentication::{AuthenticationAdapter, Profile};
+use passage_adapters::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use passage_adapters::{Client, DisabledAuthenticationAdapter, Player};
 #[cfg(feature = "adapters-grpc")]
 use passage_adapters_grpc::authentication_adapter::GrpcAuthenticationAdapter;
@@ -62,37 +62,26 @@ impl AuthenticationAdapter for DynAuthenticationAdapter {
         &self,
         client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> passage_adapters::Result<Profile> {
         match self {
             DynAuthenticationAdapter::Disabled(adapter) => {
-                adapter
-                    .authenticate(client, player, shared_secret, encoded_public)
-                    .await
+                adapter.authenticate(client, player, proof).await
             }
             DynAuthenticationAdapter::Fixed(adapter) => {
-                adapter
-                    .authenticate(client, player, shared_secret, encoded_public)
-                    .await
+                adapter.authenticate(client, player, proof).await
             }
             #[cfg(feature = "adapters-grpc")]
             DynAuthenticationAdapter::Grpc(adapter) => {
-                adapter
-                    .authenticate(client, player, shared_secret, encoded_public)
-                    .await
+                adapter.authenticate(client, player, proof).await
             }
             #[cfg(feature = "adapters-http")]
             DynAuthenticationAdapter::Mojang(adapter) => {
-                adapter
-                    .authenticate(client, player, shared_secret, encoded_public)
-                    .await
+                adapter.authenticate(client, player, proof).await
             }
             #[cfg(test)]
             DynAuthenticationAdapter::Held(adapter) => {
-                adapter
-                    .authenticate(client, player, shared_secret, encoded_public)
-                    .await
+                adapter.authenticate(client, player, proof).await
             }
         }
     }

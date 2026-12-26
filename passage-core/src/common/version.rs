@@ -110,6 +110,11 @@ pub mod versions {
     /// The 26.3 protocol: added the `Post Effects` packet in the middle of the configuration
     /// phase, which moved the ID of every client-bound packet behind it -- including the transfer.
     pub const V26_3: V = V::new(777);
+
+    /// The 26.4 protocol: replaced the RSA login encryption with an X25519 key exchange, made the
+    /// server switch encryption and compression on explicitly (`Apply Options`), added properties
+    /// to the handshake host and the `Transfer` packet, and raised the handshake host limit.
+    pub const V26_4: V = V::new(778);
 }
 
 #[cfg(test)]

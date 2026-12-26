@@ -48,8 +48,13 @@ pub struct Client {
     /// The pretended protocol version.
     pub protocol_version: ProtocolVersion,
 
-    /// The pretended server address, as it came off the handshake.
+    /// The pretended server address, as it came off the handshake, without the query a 26.4
+    /// client may append to it.
     pub server_address: ByteString,
+
+    /// The query a 26.4 client may append to the server address (`host?_o=...&_id=...`), after the
+    /// `?` and exactly as sent. Empty if there is none.
+    pub server_address_query: ByteString,
 
     /// The pretended server port.
     pub server_port: u16,
@@ -63,6 +68,7 @@ impl Default for Client {
         Self {
             protocol_version: versions::V1_20_5,
             server_address: "mc.justchunks.net".into(),
+            server_address_query: ByteString::new(),
             server_port: 25565,
             address: SocketAddr::new("127.0.0.1".parse().unwrap(), 0),
         }

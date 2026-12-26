@@ -11,8 +11,8 @@ use std::fmt::Debug;
 /// `MojangAdapter,` which implements the official Minecraft authentication protocol.
 ///
 /// Implementations verify that the player who sent the login request is who they claim to be.
-/// The shared secret and encoded public key come from the Minecraft encryption handshake and are
-/// forwarded verbatim to the backend for verification.
+/// The [`SessionProof`] comes from the Minecraft encryption handshake and is what the session
+/// server checks the player's claim against.
 ///
 /// A successful call returns the player's full [`Profile`]. Returning [`Err`] causes the
 /// connection to be dropped with an appropriate disconnect message.
@@ -33,9 +33,43 @@ pub trait AuthenticationAdapter: Debug + Send + Sync {
         &self,
         client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> impl Future<Output = Result<Profile>> + Send;
+}
+
+/// The outcome of the encryption handshake, which ties a session server login of the client to this
+/// connection. Its shape depends on the protocol version of the client.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SessionProof<'a> {
+    /// The RSA handshake, up to 26.3. The session hash is derived from the server ID, the shared
+    /// secret and the public key, see [`minecraft_hash`].
+    Rsa {
+        /// The decrypted shared secret the client chose.
+        shared_secret: &'a [u8],
+        /// The DER-encoded RSA public key of this server.
+        encoded_public: &'a [u8],
+    },
+    /// The X25519 key exchange, from 26.4 on. Both sides already derived the session hash from the
+    /// exchange, so it is handed over as is.
+    KeyExchange {
+        /// The `serverId` the client posted to the session server.
+        server_hash: &'a str,
+    },
+}
+
+impl SessionProof<'_> {
+    /// The `serverId` the client posted to the session server. `server_id` only goes into the hash
+    /// of the [`Rsa`](SessionProof::Rsa) handshake; the key exchange fixed its own.
+    #[must_use]
+    pub fn server_hash(&self, server_id: &str) -> String {
+        match self {
+            Self::Rsa {
+                shared_secret,
+                encoded_public,
+            } => minecraft_hash(server_id, shared_secret, encoded_public),
+            Self::KeyExchange { server_hash } => (*server_hash).to_owned(),
+        }
+    }
 }
 
 /// Represents a single Minecraft user profile with all current properties.
@@ -78,6 +112,29 @@ pub fn minecraft_hash(server_id: &str, shared_secret: &[u8], encoded_public: &[u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_exchange_proof_is_its_own_hash() {
+        let proof = SessionProof::KeyExchange {
+            server_hash: "0TE8IQADBPBPAVDLKLA1GAB3RV2I4SMO70PVR0KT",
+        };
+        assert_eq!(
+            proof.server_hash("ignored"),
+            "0TE8IQADBPBPAVDLKLA1GAB3RV2I4SMO70PVR0KT"
+        );
+    }
+
+    #[test]
+    fn an_rsa_proof_is_hashed_with_the_server_id() {
+        let proof = SessionProof::Rsa {
+            shared_secret: b"verysecuresecret",
+            encoded_public: b"key",
+        };
+        assert_eq!(
+            proof.server_hash("justchunks"),
+            minecraft_hash("justchunks", b"verysecuresecret", b"key"),
+        );
+    }
 
     #[test]
     fn can_hash() {

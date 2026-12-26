@@ -1,4 +1,4 @@
-use crate::authentication::{AuthenticationAdapter, Profile};
+use crate::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use crate::{Client, Player, error::Result, metrics};
 use tokio::time::Instant;
 use tracing::trace;
@@ -33,8 +33,7 @@ impl AuthenticationAdapter for DisabledAuthenticationAdapter {
         &self,
         _client: &Client,
         player: &Player,
-        _shared_secret: &[u8],
-        _encoded_public: &[u8],
+        _proof: &SessionProof<'_>,
     ) -> Result<Profile> {
         trace!("skipping authentication");
         metrics::adapter_duration::record(ADAPTER_TYPE, Instant::now());

@@ -4,11 +4,11 @@
 //! observe a connection *while* an adapter call is outstanding -- which is exactly the window the
 //! step machine has to hold shut.
 
-use passage_adapters::authentication::{AuthenticationAdapter, Profile};
+use passage_adapters::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use passage_adapters::status::StatusAdapter;
 use passage_adapters::{Client, Player, Result, ServerStatus, ServerVersion};
 use passage_core::ProtocolVersion;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 /// A status adapter that waits for [`release`](HeldStatusAdapter::release) before it answers.
@@ -66,6 +66,12 @@ pub struct HeldAuthenticationAdapter {
 
     /// The profile it answers with, once it does.
     profile: Profile,
+
+    /// The session hash of every call, in order.
+    hashes: Arc<Mutex<Vec<String>>>,
+
+    /// The client of every call, in order.
+    clients: Arc<Mutex<Vec<Client>>>,
 }
 
 impl HeldAuthenticationAdapter {
@@ -76,20 +82,38 @@ impl HeldAuthenticationAdapter {
             Self {
                 released: Arc::clone(&released),
                 profile,
+                hashes: Arc::default(),
+                clients: Arc::default(),
             },
             Release(released),
         )
+    }
+
+    /// The session hashes the adapter is asked to check, in order, for a test to read after the
+    /// adapter moved into a route.
+    pub fn hashes(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.hashes)
+    }
+
+    /// The clients the adapter is asked about, in order.
+    pub fn clients(&self) -> Arc<Mutex<Vec<Client>>> {
+        Arc::clone(&self.clients)
     }
 }
 
 impl AuthenticationAdapter for HeldAuthenticationAdapter {
     async fn authenticate(
         &self,
-        _client: &Client,
+        client: &Client,
         _player: &Player,
-        _shared_secret: &[u8],
-        _encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> Result<Profile> {
+        if let Ok(mut hashes) = self.hashes.lock() {
+            hashes.push(proof.server_hash(""));
+        }
+        if let Ok(mut clients) = self.clients.lock() {
+            clients.push(client.clone());
+        }
         self.released.notified().await;
         Ok(self.profile.clone())
     }

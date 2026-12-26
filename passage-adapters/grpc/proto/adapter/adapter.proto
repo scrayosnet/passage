@@ -36,6 +36,9 @@ message ClientInfo {
     Address client_address = 1;
     Address server_address = 2;
     uint64 protocol_version = 3;
+    // The query a 26.4 client may append to the server address (`host?_o=...&_id=...`), after the
+    // `?` and exactly as sent. Empty if there is none; server_address never includes it.
+    string server_address_query = 4;
 }
 
 message PlayerInfo {

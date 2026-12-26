@@ -36,6 +36,7 @@ aes = { version = "0.9" }
 config = { version = "0.15" }
 sha2 = { version = "0.11" }
 hmac = { version = "0.13" }
+x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize"] }
 proxy-header = { version = "0.1", features = ["tokio"] }
 criterion = { version = "0.8", features = ["async_tokio"] }
 reqwest = { version = "0.13", features = ["json"] }

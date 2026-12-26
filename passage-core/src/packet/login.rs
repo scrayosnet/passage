@@ -64,17 +64,27 @@ impl Packet for ServerDisconnectPacket {
 
 /// The [`ServerEncryptionRequestPacket`].
 ///
+/// Up to 26.3, it carries the server's RSA key the client encrypts its shared secret under. From
+/// 26.4 on, it opens an X25519 key exchange instead: the key is the server's X25519 key, the salt
+/// goes into the key derivation, and there is no verify token -- the client signs the exchange
+/// instead.
+///
 /// [Minecraft Docs](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Encryption_Request)
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ServerEncryptionRequestPacket {
     /// The server ID that goes into the session hash, which is empty for every server since 1.7.
+    /// From 26.4 on, it is the name of the server side in the key derivation, which the vanilla
+    /// server sends as `server`.
     pub server_id: ByteString,
-    /// The DER-encoded public key the client encrypts the shared secret under.
+    /// The DER-encoded public key: RSA up to 26.3, X25519 from 26.4 on.
     pub public_key: Bytes,
-    /// The token the client has to return encrypted, proving it holds the shared secret.
+    /// The token the client has to return encrypted, proving it holds the shared secret. It does
+    /// not exist from 26.4 on, where it is always empty.
     pub verify_token: Bytes,
     /// Whether the client authenticates against the session server before answering.
     pub should_authenticate: bool,
+    /// The salt of the key derivation, from 26.4 on. An absent value is written as `0`.
+    pub salt: Option<i64>,
 }
 
 impl Packet for ServerEncryptionRequestPacket {
@@ -82,16 +92,33 @@ impl Packet for ServerEncryptionRequestPacket {
     const PHASE: Phase = Phase::Login;
     const IDS: &'static [(ProtocolVersion, VarInt)] = &[(versions::V1_20_5, 0x01)];
 
-    fn decode(r: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
+    fn decode(r: &mut Reader, version: ProtocolVersion) -> Result<Self, WireError> {
+        if version.at_least(versions::V26_4) {
+            return Ok(Self {
+                salt: Some(r.i64("salt")?),
+                server_id: r.string("server_id", MAX_SERVER_ID_LEN)?,
+                public_key: r.bytes("public_key", MAX_CRYPTO_BLOB_LEN)?,
+                verify_token: Bytes::new(),
+                should_authenticate: r.bool("should_authenticate")?,
+            });
+        }
         Ok(Self {
             server_id: r.string("server_id", MAX_SERVER_ID_LEN)?,
             public_key: r.bytes("public_key", MAX_CRYPTO_BLOB_LEN)?,
             verify_token: r.bytes("verify_token", MAX_CRYPTO_BLOB_LEN)?,
             should_authenticate: r.bool("should_authenticate")?,
+            salt: None,
         })
     }
 
-    fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
+    fn encode(&self, w: &mut Writer<'_>, version: ProtocolVersion) -> Result<(), WireError> {
+        if version.at_least(versions::V26_4) {
+            w.i64(self.salt.unwrap_or_default());
+            w.string("server_id", &self.server_id)?;
+            w.bytes("public_key", &self.public_key)?;
+            w.bool(self.should_authenticate);
+            return Ok(());
+        }
         w.string("server_id", &self.server_id)?;
         w.bytes("public_key", &self.public_key)?;
         w.bytes("verify_token", &self.verify_token)?;
@@ -118,6 +145,9 @@ pub struct ServerLoginSuccessPacket {
     /// than the player: the vanilla server generates one and hands the same value to everybody
     /// until it empties out.
     pub session_id: Option<Uuid>,
+    /// The connection options both sides switch on once the login is acknowledged, from 26.4 on.
+    /// An absent value is written as [`ConnectionOptions::NONE`].
+    pub options: Option<ConnectionOptions>,
 }
 
 impl From<&Profile> for ServerLoginSuccessPacket {
@@ -128,6 +158,7 @@ impl From<&Profile> for ServerLoginSuccessPacket {
             properties: profile.properties.clone(),
             strict_error_handling: None,
             session_id: None,
+            options: None,
         }
     }
 }
@@ -148,6 +179,9 @@ impl Packet for ServerLoginSuccessPacket {
                 r.bool("strict_error_handling")
             })?,
             session_id: r.gated(version.at_least(versions::V26_2), |r| r.uuid("session_id"))?,
+            options: r.gated(version.at_least(versions::V26_4), |r| {
+                r.u8("options").map(ConnectionOptions)
+            })?,
         })
     }
 
@@ -165,6 +199,58 @@ impl Packet for ServerLoginSuccessPacket {
             // forwards the value in its telemetry, so an absent one costs nothing.
             w.uuid(&self.session_id.unwrap_or(Uuid::nil()));
         }
+        if version.at_least(versions::V26_4) {
+            w.u8(self.options.unwrap_or_default().0);
+        }
+        Ok(())
+    }
+}
+
+/// The connection options a 26.4 server switches on explicitly, carried as bit flags by
+/// [`ServerLoginSuccessPacket`] and [`ServerApplyOptionsPacket`].
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash)]
+pub struct ConnectionOptions(pub u8);
+
+impl ConnectionOptions {
+    /// Nothing changes.
+    pub const NONE: Self = Self(0);
+    /// Encryption with the keys of the key exchange.
+    pub const ENCRYPTION: Self = Self(1);
+    /// Compression with the threshold of the earlier `Set Compression`.
+    pub const COMPRESSION: Self = Self(2);
+
+    /// Whether every option in `other` is set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+/// The [`ServerApplyOptionsPacket`], from 26.4 on.
+///
+/// Asks the client to switch on connection options. The client switches its inbound side over
+/// right away, answers with [`ClientOptionsAppliedPacket`] under the old options, and only then
+/// switches its outbound side. The vanilla server only uses it for encryption, once the session
+/// server vouched for the player.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ServerApplyOptionsPacket {
+    /// The options to switch on.
+    pub options: ConnectionOptions,
+}
+
+impl Packet for ServerApplyOptionsPacket {
+    const NAME: &'static str = "server::apply_options";
+    const PHASE: Phase = Phase::Login;
+    const IDS: &'static [(ProtocolVersion, VarInt)] = &[(versions::V26_4, 0x06)];
+
+    fn decode(r: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
+        Ok(Self {
+            options: ConnectionOptions(r.u8("options")?),
+        })
+    }
+
+    fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
+        w.u8(self.options.0);
         Ok(())
     }
 }
@@ -289,15 +375,31 @@ impl Packet for ClientLoginStartPacket {
     }
 }
 
+/// The length of the signature a 26.4 client puts over the key exchange: an HMAC-SHA256.
+pub const KEY_EXCHANGE_SIGNATURE_LEN: usize = 32;
+
 /// The [`ClientEncryptionResponsePacket`].
+///
+/// Which shape it has is decided by the version: the RSA one up to 26.3, the key exchange one from
+/// 26.4 on. Encoding a shape the version does not have is an error.
 ///
 /// [Minecraft Docs](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Encryption_Response)
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct ClientEncryptionResponsePacket {
-    /// The shared secret, encrypted under the public key of the request.
-    pub shared_secret: Bytes,
-    /// The verify token of the request, encrypted under the same key.
-    pub verify_token: Bytes,
+pub enum ClientEncryptionResponsePacket {
+    /// The answer up to 26.3.
+    Rsa {
+        /// The shared secret, encrypted under the public key of the request.
+        shared_secret: Bytes,
+        /// The verify token of the request, encrypted under the same key.
+        verify_token: Bytes,
+    },
+    /// The answer from 26.4 on.
+    KeyExchange {
+        /// The DER-encoded X25519 public key of the client.
+        public_key: Bytes,
+        /// The client's HMAC over the key exchange, which proves both sides derived the same keys.
+        signature: [u8; KEY_EXCHANGE_SIGNATURE_LEN],
+    },
 }
 
 impl Packet for ClientEncryptionResponsePacket {
@@ -305,16 +407,48 @@ impl Packet for ClientEncryptionResponsePacket {
     const PHASE: Phase = Phase::Login;
     const IDS: &'static [(ProtocolVersion, VarInt)] = &[(versions::V1_20_5, 0x01)];
 
-    fn decode(r: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
-        Ok(Self {
+    fn decode(r: &mut Reader, version: ProtocolVersion) -> Result<Self, WireError> {
+        if version.at_least(versions::V26_4) {
+            return Ok(Self::KeyExchange {
+                public_key: r.bytes("public_key", MAX_CRYPTO_BLOB_LEN)?,
+                signature: r.fixed("signature")?,
+            });
+        }
+        Ok(Self::Rsa {
             shared_secret: r.bytes("shared_secret", MAX_CRYPTO_BLOB_LEN)?,
             verify_token: r.bytes("verify_token", MAX_CRYPTO_BLOB_LEN)?,
         })
     }
 
-    fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
-        w.bytes("shared_secret", &self.shared_secret)?;
-        w.bytes("verify_token", &self.verify_token)?;
+    fn encode(&self, w: &mut Writer<'_>, version: ProtocolVersion) -> Result<(), WireError> {
+        match (self, version.at_least(versions::V26_4)) {
+            (
+                Self::Rsa {
+                    shared_secret,
+                    verify_token,
+                },
+                false,
+            ) => {
+                w.bytes("shared_secret", shared_secret)?;
+                w.bytes("verify_token", verify_token)?;
+            }
+            (
+                Self::KeyExchange {
+                    public_key,
+                    signature,
+                },
+                true,
+            ) => {
+                w.bytes("public_key", public_key)?;
+                w.raw(signature);
+            }
+            _ => {
+                return Err(WireError::IllegalEnumValue {
+                    field: "encryption_response",
+                    kind: "shape",
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -363,6 +497,27 @@ impl Packet for ClientLoginAcknowledgedPacket {
     const NAME: &'static str = "client::login_acknowledged";
     const PHASE: Phase = Phase::Login;
     const IDS: &'static [(ProtocolVersion, VarInt)] = &[(versions::V1_20_5, 0x03)];
+
+    fn decode(_: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
+        Ok(Self)
+    }
+
+    fn encode(&self, _: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
+        Ok(())
+    }
+}
+
+/// The [`ClientOptionsAppliedPacket`], from 26.4 on.
+///
+/// The client's answer to [`ServerApplyOptionsPacket`]. It is the last packet sent under the old
+/// options: everything the client sends after it uses the new ones.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ClientOptionsAppliedPacket;
+
+impl Packet for ClientOptionsAppliedPacket {
+    const NAME: &'static str = "client::options_applied";
+    const PHASE: Phase = Phase::Login;
+    const IDS: &'static [(ProtocolVersion, VarInt)] = &[(versions::V26_4, 0x05)];
 
     fn decode(_: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
         Ok(Self)
@@ -456,10 +611,11 @@ mod tests {
             public_key: Bytes::from_static(&[0x30, 0x81, 0x9F]),
             verify_token: Bytes::from(vec![0xAA; 32]),
             should_authenticate: true,
+            salt: None,
         };
         assert_eq!(round_trip(&packet, versions::V1_20_5), packet);
 
-        let packet = ClientEncryptionResponsePacket {
+        let packet = ClientEncryptionResponsePacket::Rsa {
             shared_secret: Bytes::from(vec![0x01; 128]),
             verify_token: Bytes::from(vec![0x02; 128]),
         };
@@ -567,6 +723,7 @@ mod tests {
             properties: vec![],
             strict_error_handling: None,
             session_id: None,
+            options: None,
         };
         let encode = |version| {
             let mut buf = BytesMut::new();
@@ -579,8 +736,88 @@ mod tests {
         assert_eq!(encode(ProtocolVersion::new(775)), 23, "26.1");
         assert_eq!(encode(versions::V26_2), 23 + 16, "26.2 adds the session");
         assert_eq!(encode(versions::V26_3), 23 + 16, "26.3 keeps it");
+        assert_eq!(
+            encode(versions::V26_4),
+            23 + 16 + 1,
+            "26.4 adds the options"
+        );
         // 1.20.5 has no session, but it does have the strict error handling flag.
         assert_eq!(encode(versions::V1_20_5), 24, "1.20.5");
+    }
+
+    #[test]
+    fn the_26_4_key_exchange_round_trips() {
+        // The request leads with the salt and drops the verify token; the answer is the client's
+        // key and a fixed-length signature instead of two RSA blobs.
+        let packet = ServerEncryptionRequestPacket {
+            server_id: "server".into(),
+            public_key: Bytes::from(vec![0x30; 44]),
+            verify_token: Bytes::new(),
+            should_authenticate: true,
+            salt: Some(0x0123_4567_89AB_CDEF),
+        };
+        assert_eq!(round_trip(&packet, versions::V26_4), packet);
+        let mut buf = BytesMut::new();
+        packet
+            .encode(&mut Writer::new(&mut buf), versions::V26_4)
+            .expect("encodes");
+        assert_eq!(
+            &buf[..8],
+            &0x0123_4567_89AB_CDEF_i64.to_be_bytes(),
+            "salt first"
+        );
+
+        let packet = ClientEncryptionResponsePacket::KeyExchange {
+            public_key: Bytes::from(vec![0x30; 44]),
+            signature: [0x07; KEY_EXCHANGE_SIGNATURE_LEN],
+        };
+        assert_eq!(round_trip(&packet, versions::V26_4), packet);
+
+        // A shape the version does not have is refused rather than written as garbage.
+        let mut buf = BytesMut::new();
+        assert!(
+            packet
+                .encode(&mut Writer::new(&mut buf), versions::V26_3)
+                .is_err()
+        );
+
+        let packet = ServerApplyOptionsPacket {
+            options: ConnectionOptions::ENCRYPTION,
+        };
+        assert_eq!(round_trip(&packet, versions::V26_4), packet);
+        assert_eq!(
+            round_trip(&ClientOptionsAppliedPacket, versions::V26_4),
+            ClientOptionsAppliedPacket
+        );
+
+        let packet = ServerLoginSuccessPacket {
+            options: Some(ConnectionOptions::COMPRESSION),
+            ..ServerLoginSuccessPacket::from(&profile())
+        };
+        assert_eq!(
+            round_trip(&packet, versions::V26_4),
+            ServerLoginSuccessPacket {
+                session_id: Some(Uuid::nil()),
+                ..packet
+            },
+        );
+    }
+
+    #[test]
+    fn the_options_packets_only_exist_from_26_4_on() {
+        assert_eq!(ServerApplyOptionsPacket::id(versions::V26_3), None);
+        assert_eq!(ClientOptionsAppliedPacket::id(versions::V26_3), None);
+        assert_eq!(ServerApplyOptionsPacket::id(versions::V26_4), Some(0x06));
+        assert_eq!(ClientOptionsAppliedPacket::id(versions::V26_4), Some(0x05));
+    }
+
+    #[test]
+    fn connection_options_are_bit_flags() {
+        let both =
+            ConnectionOptions(ConnectionOptions::ENCRYPTION.0 | ConnectionOptions::COMPRESSION.0);
+        assert!(both.contains(ConnectionOptions::ENCRYPTION));
+        assert!(both.contains(ConnectionOptions::COMPRESSION));
+        assert!(!ConnectionOptions::NONE.contains(ConnectionOptions::ENCRYPTION));
     }
 
     #[test]

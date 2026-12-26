@@ -55,6 +55,7 @@ impl GrpcStatusAdapter {
                 port: u32::from(client.server_port),
             }),
             protocol: client.protocol_version.get() as u64,
+            server_address_query: client.server_address_query.to_string(),
         });
 
         self.client

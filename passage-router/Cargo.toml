@@ -36,6 +36,7 @@ rand = { workspace = true }
 rsa = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
+x25519-dalek = { workspace = true }
 cfb8 = { workspace = true }
 futures = { workspace = true }
 regex = { workspace = true }

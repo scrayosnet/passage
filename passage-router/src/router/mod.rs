@@ -50,6 +50,7 @@ pub fn router() -> Result<Router<State>, RouterError> {
         .on(on_status_ping_request_packet)?
         .on(on_login_login_start)?
         .on(on_login_encryption_response)?
+        .on(on_login_options_applied)?
         .on(on_login_login_acknowledged)?
         .on(on_login_cookie_response)?
         .on(on_configuration_client_information)?

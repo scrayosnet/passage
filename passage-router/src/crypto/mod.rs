@@ -1,4 +1,5 @@
 pub mod error;
+pub mod key_exchange;
 
 pub(crate) use crate::crypto::error::Error;
 use passage_core::common::VerifyToken;

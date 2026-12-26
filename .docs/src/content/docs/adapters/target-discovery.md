@@ -174,6 +174,7 @@ Selector and metadata fields support template variables that are replaced at all
 |----------|-------------|
 | `{{ .Client.ProtocolVersion }}` | Client's Minecraft protocol version |
 | `{{ .Client.ServerAddress }}` | Hostname the client connected to |
+| `{{ .Client.ServerAddressQuery }}` | Query a 26.4 client appends to the hostname (`_o=...&_id=...`), empty if none |
 | `{{ .Client.ServerPort }}` | Port the client connected to |
 | `{{ .Client.Address }}` | Client's IP address |
 | `{{ .Request.TraceId }}` | OpenTelemetry trace ID for the request |

@@ -1,5 +1,5 @@
 use crate::HTTP_CLIENT;
-use passage_adapters::authentication::{AuthenticationAdapter, Profile, minecraft_hash};
+use passage_adapters::authentication::{AuthenticationAdapter, Profile, SessionProof};
 use passage_adapters::{Client, Player, metrics, reject};
 use std::fmt::{Debug, Formatter};
 use tokio::time::Instant;
@@ -42,11 +42,10 @@ impl MojangAdapter {
     async fn authenticate(
         &self,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> passage_adapters::Result<Profile> {
-        // Calculate the minecraft hash for this secret, key and username
-        let hash = minecraft_hash(&self.server_id, shared_secret, encoded_public);
+        // The `serverId` the client posted to the session server for this handshake
+        let hash = proof.server_hash(&self.server_id);
 
         // Issue a request to the Mojang authentication endpoint
         let username = &player.name;
@@ -113,13 +112,10 @@ impl AuthenticationAdapter for MojangAdapter {
         &self,
         _client: &Client,
         player: &Player,
-        shared_secret: &[u8],
-        encoded_public: &[u8],
+        proof: &SessionProof<'_>,
     ) -> passage_adapters::Result<Profile> {
         let start = Instant::now();
-        let profile = self
-            .authenticate(player, shared_secret, encoded_public)
-            .await;
+        let profile = self.authenticate(player, proof).await;
         metrics::adapter_duration::record(ADAPTER_TYPE, start);
         if let Err(err) = &profile {
             debug!(err = %err, "the session server did not vouch for the player");
