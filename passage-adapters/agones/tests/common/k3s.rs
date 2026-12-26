@@ -10,7 +10,7 @@ use std::{
 };
 use testcontainers::{
     Image,
-    core::{ContainerPort, Mount, WaitFor},
+    core::{ContainerPort, ImageSelection, Mount, WaitFor},
 };
 
 const NAME: &str = "rancher/k3s";
@@ -117,8 +117,8 @@ impl Image for K3s {
         NAME
     }
 
-    fn tag(&self) -> &str {
-        TAG
+    fn image_selection(&self) -> ImageSelection {
+        ImageSelection::from_tag(TAG)
     }
 
     fn ready_conditions(&self) -> Vec<WaitFor> {

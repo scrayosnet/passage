@@ -291,8 +291,14 @@ pub mod system {
                 interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
                 let system_refresh = RefreshKind::nothing()
                     .with_memory(MemoryRefreshKind::nothing().with_ram())
-                    .with_cpu(CpuRefreshKind::nothing().with_cpu_usage());
-                let mut system = System::new_with_specifics(system_refresh);
+                    .with_cpu(CpuRefreshKind::nothing().with_usage());
+                let mut system = match System::new_with_specifics(system_refresh) {
+                    Ok(system) => system,
+                    Err(err) => {
+                        warn!(err = %err, "system metrics are not available");
+                        return;
+                    }
+                };
                 // The first CPU reading is meaningless: usage is the difference between two
                 // samples, and there has only been one.
                 tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
