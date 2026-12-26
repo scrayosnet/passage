@@ -6,18 +6,6 @@ no-default-features = false
 [output]
 feature-depth = 1
 
-[advisories]
-ignore = [
-    # rsa module is vulnerable, but no new version available
-    "RUSTSEC-2023-0071",
-    # unsafe-libyaml is unmaintained, but kube-client still depends on it through serde_yaml
-    "RUSTSEC-2024-0449",
-    # astral-tokio-tar is unmaintained, but testcontainers (tests only) still depends on it
-    "RUSTSEC-2026-0440",
-    # only affects kube's openssl-tls connector, while passage uses rustls-tls
-    "RUSTSEC-2026-0600",
-]
-
 [licenses]
 allow = [
     "MIT",

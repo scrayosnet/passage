@@ -29,7 +29,7 @@ pub enum DynDiscoveryActionAdapter {
     FixedDiscovery(FixedDiscoveryAdapter),
     /// Allocates a target from an Agones `GameServer` fleet.
     #[cfg(feature = "adapters-agones")]
-    AgonesDiscovery(AgonesDiscoveryAdapter),
+    AgonesDiscovery(Box<AgonesDiscoveryAdapter>),
     /// Fetches targets from an external gRPC discovery service.
     #[cfg(feature = "adapters-grpc")]
     GrpcDiscovery(GrpcDiscoveryAdapter),
@@ -135,7 +135,7 @@ impl DynDiscoveryActionAdapter {
                     backoff: config.backoff,
                 };
                 let adapter = AgonesDiscoveryAdapter::new(agones_config).await?;
-                Ok(AgonesDiscovery(adapter))
+                Ok(AgonesDiscovery(Box::new(adapter)))
             }
             #[cfg(feature = "adapters-grpc")]
             conf::GrpcDiscovery(config) => {
