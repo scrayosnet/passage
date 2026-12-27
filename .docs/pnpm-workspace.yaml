@@ -1,2 +1,6 @@
 allowBuilds:
   esbuild: true
+# drop once svgo itself depends on css-select 7 and css-what 8, its current ranges only allow vulnerable versions
+overrides:
+  svgo>css-select: ^7.0.0
+  svgo>css-what: ^8.1.0
