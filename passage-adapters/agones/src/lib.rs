@@ -103,11 +103,14 @@ pub struct GameServerAllocationStatus {
     /// Lists (Beta, “CountsAndLists” feature flag) is a map of ListStatus of the game server at
     /// allocation time.
     pub lists: Option<HashMap<String, GameServerList>>,
+
+    /// Labels and annotations of the game server at allocation time.
+    pub metadata: Option<GameServerMetadata>,
 }
 
 /// Labels and annotations attached to an Agones `GameServer` resource.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GameServerMetadata {
     /// Kubernetes labels on the game server.
     pub labels: HashMap<String, String>,
@@ -190,6 +193,10 @@ impl TryFrom<GameServerAllocation> for Target {
         for (annot, value) in server.annotations() {
             meta.insert(annot.clone(), value.clone());
         }
+        if let Some(metadata) = status.metadata {
+            meta.extend(metadata.labels);
+            meta.extend(metadata.annotations);
+        }
 
         Ok(Self {
             identifier,
@@ -197,5 +204,64 @@ impl TryFrom<GameServerAllocation> for Target {
             priority: 0,
             meta,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answer of the Agones API to a successful allocation.
+    fn allocation(status: serde_json::Value) -> GameServerAllocation {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "allocation.agones.dev/v1",
+            "kind": "GameServerAllocation",
+            "metadata": { "name": "lobby-1" },
+            "spec": {},
+            "status": status,
+        }))
+        .expect("a valid allocation")
+    }
+
+    #[test]
+    fn labels_annotations_counters_and_lists_become_metadata() {
+        let target = Target::try_from(allocation(serde_json::json!({
+            "state": "Allocated",
+            "address": "203.0.113.10",
+            "ports": [{ "name": "game", "port": 7001 }],
+            "metadata": {
+                "labels": { "type": "lobby" },
+                "annotations": { "example.net/map": "castle" },
+            },
+            "counters": { "rooms": { "count": 3, "capacity": 5 } },
+            "lists": { "players": { "values": ["a", "b"] } },
+        })))
+        .expect("a target");
+
+        assert_eq!(target.identifier, "lobby-1");
+        assert_eq!(target.address.to_string(), "203.0.113.10:7001");
+        let expected = [
+            ("type", "lobby"),
+            ("example.net/map", "castle"),
+            ("rooms", "3"),
+            ("players", "a,b"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        assert_eq!(target.meta, HashMap::from(expected));
+    }
+
+    #[test]
+    fn a_server_may_have_only_labels_or_no_metadata() {
+        for metadata in [
+            serde_json::json!({ "labels": { "type": "lobby" } }),
+            serde_json::json!(null),
+        ] {
+            let target = Target::try_from(allocation(serde_json::json!({
+                "address": "203.0.113.10",
+                "ports": [{ "port": 7001 }],
+                "metadata": metadata,
+            })));
+            assert!(target.is_ok(), "{target:?}");
+        }
     }
 }

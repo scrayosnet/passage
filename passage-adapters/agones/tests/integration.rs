@@ -29,8 +29,15 @@ pub async fn allocate_match_label_selector() {
     let target = adapter
         .allocate(&Client::default())
         .await
-        .expect("Failed to allocate server");
-    assert!(target.is_some())
+        .expect("Failed to allocate server")
+        .expect("Failed to find a server");
+
+    // The labels are what actions filter by.
+    assert_eq!(
+        target.meta.get("game").map(String::as_str),
+        Some("simple-game"),
+        "{target:?}",
+    );
 }
 
 /// Tests that the adapter is unable to allocate a server with a non-matching label selector.

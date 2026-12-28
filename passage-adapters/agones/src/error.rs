@@ -29,6 +29,15 @@ pub enum AgonesError {
         cause: Box<AddrParseError>,
     },
 
+    /// The server's hostname could not be resolved.
+    #[error("server {identifier} hostname {hostname} could not be resolved")]
+    UnresolvedHostname {
+        /// The identifier of the server.
+        identifier: String,
+        /// The hostname that was looked up.
+        hostname: String,
+    },
+
     /// The allocated `GameServer` is not public. Only public `GameServers` can be connected to.
     #[error("server is not public: {identifier}")]
     NotPublic {
