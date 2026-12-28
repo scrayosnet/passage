@@ -74,3 +74,34 @@ jobs:
         labels: ${{ steps.meta.outputs.labels }}
         provenance: false
         sbom: false
+
+  chart:
+    # Nobody should install a chart without an image, so it is only published after that.
+    needs: build
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install Helm
+      uses: azure/setup-helm@v5
+      with:
+        version: latest
+
+    - name: Login into GitHub Container Registry
+      run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username ${{ github.actor }} --password-stdin
+
+    - name: Package Helm chart
+      # The image is tagged with the version of the release, without its leading "v". The chart gets
+      # the same version, so that no release replaces the chart of another.
+      run: |
+        VERSION="${GITHUB_REF_NAME#v}"
+        helm package helm --version "$VERSION" --app-version "$VERSION"
+
+    - name: Push Helm chart to GHCR
+      run: helm push "passage-${GITHUB_REF_NAME#v}.tgz" oci://ghcr.io/${{ github.repository_owner }}/helm
