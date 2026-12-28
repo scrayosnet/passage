@@ -674,6 +674,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"Disconnected: No available server to handle your connection\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"Disconnected: Could not authenticate client\"}",
                     "disconnect_unsupported" => "{\"text\":\"Disconnected: Your Minecraft version is no longer supported, please use {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"Disconnected: The server is restarting, please try again\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"Disconnected: The encryption of your connection could not be verified\"}",
                 },
                 "es" => hashmap! {
                     "locale" => "Español",
@@ -681,6 +683,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"Desconectado: No hay un servidor disponible para manejar tu conexión\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"Desconectado: No se pudo autenticar el cliente\"}",
                     "disconnect_unsupported" => "{\"text\":\"Desconectado: Tu versión de Minecraft ya no es compatible, usa {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"Desconectado: El servidor se está reiniciando, inténtalo de nuevo\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"Desconectado: No se pudo verificar el cifrado de tu conexión\"}",
                 },
                 "fr" => hashmap! {
                     "locale" => "Français",
@@ -688,6 +692,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"Déconnecté : aucun serveur disponible pour traiter votre connexion\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"Déconnecté : Impossible d’authentifier le client\"}",
                     "disconnect_unsupported" => "{\"text\":\"Déconnecté : votre version de Minecraft n’est plus prise en charge, veuillez utiliser {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"Déconnecté : le serveur redémarre, veuillez réessayer\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"Déconnecté : le chiffrement de votre connexion n’a pas pu être vérifié\"}",
                 },
                 "de" => hashmap! {
                     "locale" => "Deutsch",
@@ -695,6 +701,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"Verbindung getrennt: Kein verfügbarer Server für diese Verbindung\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"Verbindung getrennt: Client konnte nicht authentifiziert werden\"}",
                     "disconnect_unsupported" => "{\"text\":\"Verbindung getrennt: Deine Minecraft-Version wird nicht mehr unterstützt, bitte nutze {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"Verbindung getrennt: Der Server startet neu, bitte versuche es erneut\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"Verbindung getrennt: Die Verschlüsselung deiner Verbindung konnte nicht überprüft werden\"}",
                 },
                 "zh-CN" => hashmap! {
                     "locale" => "简体中文",
@@ -702,6 +710,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"已断开连接：没有可用的服务器来处理你的连接\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"已断开连接：无法验证客户端\"}",
                     "disconnect_unsupported" => "{\"text\":\"已断开连接：你的 Minecraft 版本已不再支持，请使用 {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"已断开连接：服务器正在重启，请重试\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"已断开连接：无法验证连接的加密\"}",
                 },
                 "ru" => hashmap! {
                     "locale" => "Русский",
@@ -709,6 +719,8 @@ impl Default for FixedLocalization {
                     "disconnect_no_target" => "{\"text\":\"Отключено: нет доступного сервера для обработки подключения\"}",
                     "disconnect_unauthenticated" => "{\"text\":\"Отключено: не удалось аутентифицировать клиента\"}",
                     "disconnect_unsupported" => "{\"text\":\"Отключено: ваша версия Minecraft больше не поддерживается, используйте {preferred}\"}",
+                    "disconnect_restart" => "{\"text\":\"Отключено: сервер перезапускается, попробуйте ещё раз\"}",
+                    "disconnect_invalid_session" => "{\"text\":\"Отключено: не удалось проверить шифрование соединения\"}",
                 },
             },
         }
@@ -784,5 +796,30 @@ impl Format for AuthSecretFile {
 impl FileStoredFormat for AuthSecretFile {
     fn file_extensions(&self) -> &'static [&'static str] {
         &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_built_in_language_has_every_message() {
+        let messages = FixedLocalization::default().messages;
+        let mut keys: Vec<_> = messages["en"].keys().collect();
+        keys.sort();
+        assert!(messages["en"].contains_key("disconnect_restart"));
+        for (locale, messages) in &messages {
+            let mut found: Vec<_> = messages.keys().collect();
+            found.sort();
+            assert_eq!(found, keys, "{locale}");
+            for (key, message) in messages {
+                if key != "locale" {
+                    let json: serde_json::Value =
+                        serde_json::from_str(message).expect("a component");
+                    assert!(json["text"].is_string(), "{locale} {key}");
+                }
+            }
+        }
     }
 }
