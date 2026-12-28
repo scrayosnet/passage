@@ -216,7 +216,7 @@ Your server image has to work with the [Agones SDK](https://agones.dev/site/docs
 The nodes need public IP addresses, and the port range of Agones has to be open in your firewall.
 
 :::caution[Check the address if Agones reports a name]
-If a node has an external DNS name, as is common on AWS, Agones reports that name instead of the IP address. Passage looks it up. Inside of AWS, however, such a name leads to the internal address of the node, which players cannot reach. Up to 2.0.0-rc8, Passage cannot use names at all and turns the player away, although a server has been allocated. Check the column `ADDRESS` of `kubectl get gameservers`.
+If a node has an external DNS name, as is common on AWS, Agones reports that name instead of the IP address. Passage then uses the external IP address of the node, which Agones lists as well. If there is none, Passage looks the name up. Inside of AWS, this leads to the internal address of the node, which players cannot reach. Up to 2.0.0-rc8, Passage cannot use names at all and turns the player away, although a server has been allocated. Check the column `ADDRESS` of `kubectl get gameservers`.
 :::
 
 ## Without Helm

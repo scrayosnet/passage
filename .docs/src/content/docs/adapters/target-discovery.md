@@ -87,7 +87,16 @@ discovery:
 | `port` | integer | `25565` | Port of the servers, only with `record_type: a` |
 | `refresh_interval` | integer | `30` | Seconds between two lookups. Has to be greater than 0 |
 
-Passage asks the name servers of the machine or container it runs on, so internal names work as well.
+Passage asks the name servers of the machine or container it runs on, so internal names work as well. An entry for the name in its hosts file wins over DNS.
+
+A name without a dot at the end is also looked up in the search domains of the machine, such as `svc.cluster.local` in Kubernetes. If a name server does not answer or reports an error, Passage does not try the remaining names, because they may belong to somebody else. A name that does not exist is no such error. End the name with a dot to skip the search domains:
+
+```yaml
+discovery:
+  type: dns_discovery
+  record_type: a
+  domain: "lobbies.example.net."
+```
 
 Every IP address becomes a target of its own. The targets are named after the hostname and port, so with `a` they all have the same identifier. IPv4 addresses come first. If a name has no records anymore, its targets are gone with the next lookup. If the lookup fails, Passage keeps the last list and logs a warning.
 
@@ -152,7 +161,7 @@ The allocated server is the only target in the list:
 - Put your conditions into `selectors`. If an action removes the target later, the server stays allocated without a player.
 - `player_fill_strategy` has no effect here. Sort with `priorities` instead.
 - If a server has several ports, Passage uses the first one.
-- If Agones reports the server with a hostname, Passage looks it up and prefers an IPv4 address. Up to 2.0.0-rc8, Passage cannot use [hostnames](/setup/kubernetes/#agones).
+- If Agones reports the server with a hostname, Passage uses the external IP address that Agones lists next to it. Without one, it looks the hostname up. IPv4 is preferred in both cases. Up to 2.0.0-rc8, Passage cannot use [hostnames](/setup/kubernetes/#agones).
 - The labels, annotations and counters of the server become its metadata, and so do its lists, separated by commas. Up to 2.0.0-rc8, labels and annotations are missing.
 - The server needs a port. Passage cannot use one without, although it has been allocated by then.
 
