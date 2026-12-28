@@ -163,6 +163,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_default_locale_is_found_however_it_is_written() {
+        let adapter = adapter("zh-CN", &["zh_cn"]);
+        assert_eq!(localize(&adapter, None).await, "zh_cn");
+    }
+
+    #[tokio::test]
     async fn a_locale_without_the_message_is_passed_over() {
         let messages = [("en", "key"), ("de", "key"), ("de-DE", "other")].map(|(locale, key)| {
             (

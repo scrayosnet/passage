@@ -670,6 +670,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ipv4_addresses_come_first() {
+        let ipv6 = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        let resolver = searching_resolver(move |_, kind| match kind {
+            TYPE_A => (NO_ERROR, vec![vec![203, 0, 113, 10]]),
+            _ => (NO_ERROR, vec![ipv6.octets().to_vec()]),
+        })
+        .await;
+        let ips = resolver.lookup_ips("lobby.example.net").await;
+        assert_eq!(
+            ips.expect("resolves"),
+            [IpAddr::from([203, 0, 113, 10]), IpAddr::from(ipv6)],
+        );
+    }
+
+    #[tokio::test]
+    async fn records_with_the_same_target_do_not_multiply_it_during_a_failure() {
+        let [before, after] = before_and_after_a_failure(
+            "_minecraft._tcp.example.net",
+            RecordType::Srv,
+            |name, kind, failing| match (name, kind) {
+                ("_minecraft._tcp.example.net", TYPE_SRV) => (
+                    NO_ERROR,
+                    vec![srv("lobby.example.net"), srv("lobby.example.net")],
+                ),
+                ("lobby.example.net", _) if failing => (SERVER_FAILURE, vec![]),
+                ("lobby.example.net", TYPE_A) => (NO_ERROR, vec![vec![203, 0, 113, 1]]),
+                ("lobby.example.net", _) => (NO_ERROR, vec![]),
+                _ => (NO_SUCH_NAME, vec![]),
+            },
+        )
+        .await;
+        assert_eq!(before.len(), 2);
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test]
     async fn a_failed_lookup_does_not_drop_a_known_srv_target() {
         let [before, after] = before_and_after_a_failure(
             "_minecraft._tcp.example.net",

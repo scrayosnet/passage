@@ -152,4 +152,15 @@ mod tests {
             assert_eq!(result.is_ok(), fits, "{length}");
         }
     }
+
+    #[test]
+    fn the_limit_of_a_status_counts_characters_and_not_bytes() {
+        let packet = ServerStatusResponsePacket {
+            body: "ä".repeat(MAX_BODY_LEN).into(),
+        };
+        let mut buf = BytesMut::new();
+        packet
+            .encode(&mut Writer::new(&mut buf), ProtocolVersion::UNKNOWN)
+            .expect("fits");
+    }
 }

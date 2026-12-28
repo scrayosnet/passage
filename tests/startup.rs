@@ -1,7 +1,7 @@
 //! Starts the real binary with configurations that used to break it only once it was running.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -114,13 +114,19 @@ fn refuse(config: &str, variables: &[(&str, &str)]) -> String {
 
 /// Asks for the status the way the server list does, and returns the raw answer.
 fn status(address: SocketAddr) -> Vec<u8> {
+    status_for(address, "localhost").expect("Passage answers")
+}
+
+/// The same for `hostname`, or an error if Passage hangs up instead.
+fn status_for(address: SocketAddr, hostname: &str) -> std::io::Result<Vec<u8>> {
     let mut stream = TcpStream::connect(address).expect("connects");
     stream
         .set_read_timeout(Some(PATIENCE))
         .expect("sets the timeout");
-    // Handshake: protocol 777, "localhost", port 25565, status. Then the status request.
-    let mut request = vec![0x10, 0x00, 0x89, 0x06, 9];
-    request.extend(b"localhost");
+    // Handshake: protocol 777, the hostname, port 25565, status. Then the status request.
+    let length = u8::try_from(hostname.len()).expect("is short");
+    let mut request = vec![length + 7, 0x00, 0x89, 0x06, length];
+    request.extend(hostname.as_bytes());
     request.extend([0x63, 0xDD, 1, 1, 0]);
     stream.write_all(&request).expect("writes");
 
@@ -128,15 +134,15 @@ fn status(address: SocketAddr) -> Vec<u8> {
     let mut length = 0;
     for shift in [0, 7, 14] {
         let mut byte = [0];
-        stream.read_exact(&mut byte).expect("Passage answers");
+        stream.read_exact(&mut byte)?;
         length |= usize::from(byte[0] & 0x7F) << shift;
         if byte[0] & 0x80 == 0 {
             break;
         }
     }
     let mut answer = vec![0; length];
-    stream.read_exact(&mut answer).expect("is complete");
-    answer
+    stream.read_exact(&mut answer)?;
+    Ok(answer)
 }
 
 #[test]
@@ -195,6 +201,24 @@ fn a_file_may_spell_fields_without_underscores() {
     let path = config("spelling", "maxpacketlength: 0");
     let error = refuse(&path, &[]);
     assert!(error.contains("max_packet_length"), "{error}");
+
+    // The variable replaces the field of the file, although the two are spelled differently.
+    start(&path, &[("PASSAGE_MAX_PACKET_LENGTH", "100")]);
+}
+
+#[test]
+fn packets_of_clients_may_not_be_longer_than_configured() {
+    let hostname = "a".repeat(100);
+    let path = config("packet-length", "routes: [{ hostname: '' }]");
+    let (_passage, address) = start(&path, &[]);
+    status_for(address, &hostname).expect("is within the default limit");
+
+    let (_passage, address) = start(&path, &[("PASSAGE_MAX_PACKET_LENGTH", "50")]);
+    status_for(address, "localhost").expect("is short enough");
+    let error = status_for(address, &hostname).expect_err("is too long");
+    // A timeout would mean that Passage still waits for something.
+    let ends = [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset];
+    assert!(ends.contains(&error.kind()), "{error}");
 }
 
 #[test]

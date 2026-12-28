@@ -116,6 +116,9 @@ fn routes_scoped(scope: AuthScope) -> Arc<[Arc<DynRoute>]> {
 /// The secret the auth cookie is signed with, for the transfer that presents one.
 const SECRET: &[u8] = b"a-shared-secret";
 
+/// How many seconds an auth cookie counts.
+const AUTH_COOKIE_EXPIRY: u64 = 3_600;
+
 /// Runs one connection against the router, and hands back the socket the client holds and what the
 /// connection ended for.
 fn serve() -> (TestClient, JoinHandle<Option<&'static str>>) {
@@ -148,7 +151,12 @@ fn serve_for(
     let state_routes = Arc::clone(&routes);
     let connection = Client::new(Connected::new(server_io, peer()))
         .state(move |addr: &SocketAddr| {
-            State::new(Arc::clone(&state_routes), *addr, secret.clone(), 3_600)
+            State::new(
+                Arc::clone(&state_routes),
+                *addr,
+                secret.clone(),
+                AUTH_COOKIE_EXPIRY,
+            )
         })
         .dispatch(router)
         .config(Options {
@@ -585,6 +593,55 @@ async fn an_auth_cookie_of_another_player_address_is_ignored() {
         "Impostor",
     )
     .await;
+}
+
+#[tokio::test]
+async fn an_auth_cookie_counts_until_it_expires() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time runs forwards")
+        .as_secs();
+    for (timestamp, expected) in [
+        (now - AUTH_COOKIE_EXPIRY + 60, "Hydrofin"),
+        (now - AUTH_COOKIE_EXPIRY - 60, "Impostor"),
+        // The end of its validity does not fit into the number.
+        (u64::MAX, "Hydrofin"),
+    ] {
+        let (mut client, served) = serve_with(Some(SECRET));
+        client
+            .start_login(HOST, Intent::Transfer, "Impostor", 1)
+            .await;
+        let key = client
+            .expect::<login::ServerCookieRequestPacket>()
+            .await
+            .key;
+        let cookie = AuthCookie {
+            timestamp,
+            client_addr: peer(),
+            user_name: "Hydrofin".into(),
+            user_id: Uuid::from_u128(7),
+            target: None,
+            profile_properties: Vec::new(),
+            extra: [(AUTH_COOKIE_SCOPE_KEY.to_owned(), "disabled".to_owned())].into(),
+        };
+        let payload = Some(cookie.encode(Some(SECRET)).expect("encodes"));
+        client
+            .send(login::ClientCookieResponsePacket { key, payload })
+            .await;
+
+        let encryption = client.expect().await;
+        client.answer_encryption(&encryption, "Impostor").await;
+        let key = client
+            .expect::<login::ServerCookieRequestPacket>()
+            .await
+            .key;
+        client
+            .send(login::ClientCookieResponsePacket { key, payload: None })
+            .await;
+        let success = client.expect::<login::ServerLoginSuccessPacket>().await;
+        assert_eq!(success.name, expected, "issued at {timestamp}, now {now}");
+        served.abort();
+    }
 }
 
 #[tokio::test]

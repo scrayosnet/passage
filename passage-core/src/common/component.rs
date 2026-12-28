@@ -376,12 +376,19 @@ mod tests {
 
     #[test]
     fn text_that_grows_beyond_the_limit_is_refused() {
-        // 64000 bytes of UTF-8, but 96000 in NBT.
-        let mut buf = BytesMut::new();
-        let mut w = Writer::new(&mut buf);
-        TextComponent::text("\u{1F600}".repeat(16_000))
-            .encode(&mut w, ProtocolVersion::UNKNOWN, "reason")
-            .expect_err("is too long");
+        // In NBT, an emoji takes six bytes instead of four, and NUL takes two instead of one.
+        for (character, size) in [("\u{1F600}", 6), ("\0", 2)] {
+            let most = TAG_STRING_LIMIT / size;
+            for (count, fits) in [(most, true), (most + 1, false)] {
+                let mut buf = BytesMut::new();
+                let result = TextComponent::text(character.repeat(count)).encode(
+                    &mut Writer::new(&mut buf),
+                    ProtocolVersion::UNKNOWN,
+                    "reason",
+                );
+                assert_eq!(result.is_ok(), fits, "{count} times {character:?}");
+            }
+        }
     }
 
     #[test]
