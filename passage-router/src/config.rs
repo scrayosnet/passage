@@ -44,6 +44,7 @@
 
 #![allow(clippy::derivable_impls)]
 
+use crate::cookie::AuthScope;
 use config::{
     ConfigError, Environment, File, FileStoredFormat, Format, Map, Source, Value, ValueKind,
 };
@@ -51,7 +52,6 @@ use passage_adapters::authentication::Profile;
 use passage_adapters::backoff::ExponentialBackoff;
 use passage_adapters::{Protocol, Target};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 
@@ -607,21 +607,16 @@ pub enum AuthenticationAdapter {
 
 impl AuthenticationAdapter {
     /// Names what a player authenticated by this adapter has proven, for auth cookies to be bound
-    /// to. A service may decide differently for every route, so its scope includes the `hostname`
-    /// of the route. The client can read it, so both are only included as a hash.
-    pub(crate) fn scope(&self, hostname: &str) -> String {
+    /// to.
+    pub(crate) fn scope(&self) -> AuthScope {
         match self {
-            Self::Disabled => "disabled".to_owned(),
-            Self::Fixed(FixedAuthentication { profile }) => match profile {
+            Self::Disabled => AuthScope::Shared("disabled".to_owned()),
+            Self::Fixed(FixedAuthentication { profile }) => AuthScope::Shared(match profile {
                 Some(profile) => format!("fixed:{}", profile.id),
                 None => "fixed".to_owned(),
-            },
-            Self::Grpc(GrpcAuthentication { address }) => {
-                let hash = Sha256::digest(format!("{address}\n{hostname}"));
-                let hash = hash.iter().take(8).map(|byte| format!("{byte:02x}"));
-                format!("grpc:{}", hash.collect::<String>())
-            }
-            Self::Mojang(_) => "mojang".to_owned(),
+            }),
+            Self::Grpc(GrpcAuthentication { address }) => AuthScope::PerAddress(address.clone()),
+            Self::Mojang(_) => AuthScope::Shared("mojang".to_owned()),
         }
     }
 }
@@ -1000,6 +995,7 @@ impl FileStoredFormat for AuthSecretFile {
 mod tests {
     use super::*;
     use config::FileFormat;
+    use passage_adapters::Client;
 
     /// Reads `yaml` and `variables` the way [`Config::read`] reads its sources.
     fn read(yaml: &str, variables: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -1126,7 +1122,8 @@ mod tests {
             let yaml = format!("routes: [{{ authentication: {yaml} }}]");
             read(&yaml, &[]).expect("reads").routes[0]
                 .authentication
-                .scope("a")
+                .scope()
+                .of(&Client::default())
         };
         assert_eq!(
             scope("{ type: mojang }"),
@@ -1138,19 +1135,32 @@ mod tests {
             "{ type: grpc, address: 'http://a' }",
             "{ type: grpc, address: 'http://b' }",
             "{ type: fixed }",
+            "{ type: fixed, profile: { id: 00000000-0000-0000-0000-000000000001, name: a } }",
+            "{ type: fixed, profile: { id: 00000000-0000-0000-0000-000000000002, name: a } }",
         ]
         .map(scope);
         for (index, scope) in scopes.iter().enumerate() {
             assert!(!scopes[..index].contains(scope), "{scope} is not unique");
         }
 
-        // A service is told the hostname and may decide by it. Mojang always answers the same.
+        // A service is told the address and may decide by it. Mojang always answers the same.
+        let staff = Client {
+            server_address: "staff.example.net".into(),
+            ..Client::default()
+        };
+        let port = Client {
+            server_port: 25_566,
+            ..Client::default()
+        };
         let grpc = AuthenticationAdapter::Grpc(GrpcAuthentication {
             address: "http://a".to_owned(),
-        });
-        assert_ne!(grpc.scope("play"), grpc.scope("staff"));
-        let mojang = AuthenticationAdapter::default();
-        assert_eq!(mojang.scope("play"), mojang.scope("staff"));
+        })
+        .scope();
+        let mojang = AuthenticationAdapter::default().scope();
+        for other in [staff, port] {
+            assert_ne!(grpc.of(&Client::default()), grpc.of(&other));
+            assert_eq!(mojang.of(&Client::default()), mojang.of(&other));
+        }
     }
 
     #[test]

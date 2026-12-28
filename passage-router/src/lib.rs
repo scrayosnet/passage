@@ -156,7 +156,7 @@ async fn build_routes(config: &mut Config) -> Result<DynRoutes, Box<dyn std::err
     let mut routes: Vec<Arc<DynRoute>> = Vec::with_capacity(config.routes.len());
     for route in std::mem::take(&mut config.routes) {
         debug!(hostname = %route.hostname, "building route");
-        let authentication_scope = route.authentication.scope(&route.hostname);
+        let authentication_scope = route.authentication.scope();
         routes.push(Arc::new(Route {
             hostname: Regex::new(&route.hostname)?,
             status: DynStatusAdapter::from_config(route.status).await?,
@@ -208,5 +208,33 @@ async fn terminate() -> &'static str {
     {
         let _ = tokio::signal::ctrl_c().await;
         "SIGINT"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use passage_adapters::Client;
+
+    #[tokio::test]
+    async fn every_route_is_built_with_the_scope_of_its_authentication() {
+        let authentications = [
+            config::AuthenticationAdapter::Disabled,
+            config::AuthenticationAdapter::default(),
+        ];
+        let mut config = Config {
+            routes: authentications
+                .map(|authentication| config::Routes {
+                    authentication,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let routes = build_routes(&mut config).await.expect("builds");
+        let scopes = routes
+            .iter()
+            .map(|route| route.authentication_scope.of(&Client::default()));
+        assert_eq!(scopes.collect::<Vec<_>>(), ["disabled", "mojang"]);
     }
 }

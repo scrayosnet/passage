@@ -1,3 +1,4 @@
+use crate::cookie::AuthScope;
 use passage_adapters::authentication::{Profile, SessionProof};
 use passage_adapters::{
     AuthenticationAdapter, Client, DiscoveryActionAdapter, LocalizationAdapter, Player, Result,
@@ -28,7 +29,7 @@ pub struct Route<Stat, Disc, Auth, Loca> {
     pub authentication: Auth,
     /// Names what [`Route::authentication`] vouches for. An auth cookie only skips the
     /// authentication of routes with the scope it was issued under.
-    pub authentication_scope: String,
+    pub authentication_scope: AuthScope,
     /// Adapter used to resolve localised messages for this route.
     pub localization: Loca,
 }

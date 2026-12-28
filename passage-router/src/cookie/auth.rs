@@ -1,7 +1,9 @@
 use crate::cookie::{Cookie, CookieError, HASH_LEN, sign, verify};
+use passage_adapters::Client;
 use passage_adapters::authentication::ProfileProperty;
 use passage_core::wire::{ByteString, Bytes};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use tokio_util::bytes::{BufMut, BytesMut};
@@ -44,6 +46,33 @@ pub struct AuthCookie {
     /// information.
     #[serde(default)]
     pub extra: HashMap<String, String>,
+}
+
+/// Names what an authentication vouches for, for auth cookies to be bound to.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum AuthScope {
+    /// The authentication gives everyone the same answer, wherever they connect to.
+    Shared(String),
+
+    /// The service at this address decides, and is told the address that the client connects to. An
+    /// answer only counts for that one, even if other hostnames lead to the same route.
+    PerAddress(String),
+}
+
+impl AuthScope {
+    /// The scope for this `client`. The client can read it, so it only includes a hash of addresses.
+    #[must_use]
+    pub fn of(&self, client: &Client) -> String {
+        match self {
+            Self::Shared(scope) => scope.clone(),
+            Self::PerAddress(service) => {
+                let (host, port) = (&client.server_address, client.server_port);
+                let hash = Sha256::digest(format!("{service}\n{host}\n{port}"));
+                let hash = hash.iter().take(8).map(|byte| format!("{byte:02x}"));
+                format!("grpc:{}", hash.collect::<String>())
+            }
+        }
+    }
 }
 
 impl AuthCookie {

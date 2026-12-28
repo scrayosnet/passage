@@ -477,8 +477,7 @@ pub(crate) async fn on_login_login_start(
             // Another route may let players in that this one would not, such as one without any
             // authentication.
             let scope = conn
-                .route()
-                .map(|route| route.authentication_scope.clone())
+                .with(|c| c.state.authentication_scope())
                 .unwrap_or_default();
             if !auth_cookie.vouches_for(&scope) {
                 debug!(
@@ -902,7 +901,7 @@ pub(crate) async fn on_login_login_acknowledged(
             .as_secs();
         let scope = match c.state.unscoped_since {
             Some(_) => None,
-            None => c.state.route().map(|r| r.authentication_scope.clone()),
+            None => c.state.authentication_scope(),
         };
         let cookie = AuthCookie {
             client_addr: c.state.client.address,

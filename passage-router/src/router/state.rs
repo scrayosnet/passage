@@ -197,6 +197,12 @@ impl State {
             .map(|(index, _)| index);
     }
 
+    /// Names what the authentication of the selected route vouches for.
+    pub(crate) fn authentication_scope(&self) -> Option<String> {
+        let route = &self.routes[self.route_index?];
+        Some(route.authentication_scope.of(&self.client))
+    }
+
     /// The selected route, as something a handler can carry into an adapter call.
     pub(crate) fn route(&self) -> Option<Arc<DynRoute>> {
         self.route_index

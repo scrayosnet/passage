@@ -10,7 +10,7 @@ use crate::adapter::discovery::DynDiscoveryActionAdapter;
 use crate::adapter::held::{HeldAuthenticationAdapter, HeldStatusAdapter};
 use crate::adapter::localization::DynLocalizationAdapter;
 use crate::adapter::status::DynStatusAdapter;
-use crate::cookie::{AUTH_COOKIE_SCOPE_KEY, AuthCookie, Cookie, SessionCookie};
+use crate::cookie::{AUTH_COOKIE_SCOPE_KEY, AuthCookie, AuthScope, Cookie, SessionCookie};
 use crate::crypto;
 use crate::crypto::key_exchange::ClientExchange;
 use crate::router::DynRoute;
@@ -93,7 +93,7 @@ fn routes_with_messages(
             FixedDiscoveryAdapter::new(vec![target]),
         )],
         authentication: authentication_adapter,
-        authentication_scope: "disabled".to_owned(),
+        authentication_scope: AuthScope::Shared("disabled".to_owned()),
         localization: DynLocalizationAdapter::Fixed(FixedLocalizationAdapter::new(
             "en_GB".to_owned(),
             messages,
@@ -547,14 +547,60 @@ async fn an_auth_cookie_of_another_authentication_is_ignored() {
     }
 }
 
-/// Transfers "Impostor" with a cookie for "Hydrofin" that was issued under `scope`, and expects to be
-/// logged in as `expected`.
+#[tokio::test]
+async fn an_auth_cookie_of_another_player_address_is_ignored() {
+    let thief = SocketAddr::from(([198, 51, 100, 7], 25_565));
+    let disabled = AuthScope::Shared("disabled".to_owned());
+    transfer_with_an_auth_cookie(
+        versions::V26_4,
+        disabled,
+        Some("disabled"),
+        thief,
+        "Impostor",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_auth_cookie_of_a_service_counts_for_one_hostname() {
+    let service = AuthScope::PerAddress("http://a".to_owned());
+    for (host, expected) in [(HOST, "Hydrofin"), ("staff.justchunks.net", "Impostor")] {
+        let issued = service.of(&passage_adapters::Client {
+            server_address: host.into(),
+            server_port: 25_565,
+            ..Default::default()
+        });
+        let service = service.clone();
+        transfer_with_an_auth_cookie(versions::V26_4, service, Some(&issued), peer(), expected)
+            .await;
+    }
+}
+
+/// Transfers to a route without authentication with a cookie that was issued under `scope`.
 async fn transfer_with_a_valid_auth_cookie(
     version: ProtocolVersion,
     scope: Option<&str>,
     expected: &str,
 ) {
-    let (mut client, served) = serve_with(Some(SECRET));
+    let disabled = AuthScope::Shared("disabled".to_owned());
+    transfer_with_an_auth_cookie(version, disabled, scope, peer(), expected).await;
+}
+
+/// Transfers "Impostor" to a route of `route_scope`, with a cookie for "Hydrofin" that was issued
+/// under `scope` to a client at `client_addr`, and expects to be logged in as `expected`.
+async fn transfer_with_an_auth_cookie(
+    version: ProtocolVersion,
+    route_scope: AuthScope,
+    scope: Option<&str>,
+    client_addr: SocketAddr,
+    expected: &str,
+) {
+    let mut routes = routes();
+    Arc::get_mut(&mut routes)
+        .and_then(|routes| Arc::get_mut(&mut routes[0]))
+        .expect("nobody else holds the route")
+        .authentication_scope = route_scope.clone();
+    let (mut client, served) = serve_routes(routes, Some(SECRET));
     client.version = version;
 
     client
@@ -585,7 +631,7 @@ async fn transfer_with_a_valid_auth_cookie(
         - 60;
     let cookie = AuthCookie {
         timestamp: issued,
-        client_addr: peer(),
+        client_addr,
         user_name: "Hydrofin".into(),
         user_id: Uuid::from_u128(7),
         target: None,
@@ -641,7 +687,12 @@ async fn transfer_with_a_valid_auth_cookie(
         .expect("is signed");
     assert_eq!(cookie.user_name, expected);
     if scope.is_some() {
-        assert_eq!(cookie.extra[AUTH_COOKIE_SCOPE_KEY], "disabled");
+        let here = route_scope.of(&passage_adapters::Client {
+            server_address: HOST.into(),
+            server_port: 25_565,
+            ..Default::default()
+        });
+        assert_eq!(cookie.extra[AUTH_COOKIE_SCOPE_KEY], here);
         assert!(cookie.timestamp > issued);
     } else {
         assert!(cookie.extra.is_empty());
