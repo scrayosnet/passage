@@ -62,7 +62,7 @@ A cookie is valid if
 - its signature is correct,
 - it was written less than [`auth_cookie_expiry`](/reference/configuration/#auth_cookie_expiry) seconds ago, 6 hours by default,
 - the player still has the same IP address,
-- and it was issued under the same [authentication](/adapters/authentication/) as the one of the route. With gRPC, this means the same service and the same `hostname`. Up to 2.0.0-rc8, Passage does not check this.
+- and it was issued under the same [authentication](/adapters/authentication/) as the one of the route. With gRPC, this means the same service, and a player who joined with the same hostname and port. Up to 2.0.0-rc8, Passage does not check this.
 
 Otherwise the player goes through the normal check, without noticing. Players who join from the server list always do.
 

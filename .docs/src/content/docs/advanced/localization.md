@@ -105,14 +105,14 @@ In these versions, `disconnect_unauthenticated` and `disconnect_invalid_session`
 
 ## How the language is chosen
 
-Minecraft reports languages as `de_at` or `pt_br`. Passage looks for the first language that is defined, from the most to the least specific:
+Minecraft reports languages as `de_at` or `pt_br`. Passage looks for the first language that has the message, from the most to the least specific:
 
 1. the player's exact language, such as `de_at`
 2. the language without the region, `de`
 3. the `default_locale`, in the same two steps
 
 - `zh_cn`, `zh-CN` and `zh_CN` all mean the same. Up to 2.0.0-rc8, only the lowercase form with an underscore is found.
-- The search stops at the first language it finds. If that one lacks a message, Passage does not look in the default language, but shows the name of the message.
+- A regional language only needs the messages that differ. Up to 2.0.0-rc8, the search stops at the first language that is defined, even if it lacks the message.
 
 To test your texts, change the language in Minecraft and connect while no target is available.
 

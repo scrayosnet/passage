@@ -183,7 +183,7 @@ const figures = [
 		grid-template-columns: auto 1fr;
 		column-gap: 0.75rem;
 		align-items: center;
-		padding: 1.25rem 1.75rem;
+		padding: 1.25rem 1rem 1.25rem clamp(1.5rem, 4vw, 3rem);
 		/* Lines between the cells only: the outer ones are clipped. */
 		margin: 0 -1px -1px 0;
 		border: solid var(--sl-color-gray-5);
@@ -213,8 +213,7 @@ const figures = [
 
 	ul {
 		gap: 2rem clamp(1.5rem, 4vw, 3rem);
-		padding: clamp(1.5rem, 4vw, 3rem);
-		padding-bottom: 1.5rem;
+		padding: clamp(1.5rem, 4vw, 3rem) 0 1.5rem;
 	}
 	ul h3 {
 		font-size: 1.1875rem;
@@ -225,7 +224,7 @@ const figures = [
 			grid-template-columns: 1fr 1fr;
 		}
 		ol li {
-			padding: 1.125rem 1rem;
+			padding-block: 1.125rem;
 			column-gap: 0.5rem;
 		}
 		.load text {

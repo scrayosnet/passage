@@ -89,7 +89,7 @@ discovery:
 
 Passage asks the name servers of the machine or container it runs on, so internal names work as well.
 
-Every IP address becomes a target of its own. The targets are named after the hostname and port, so with `a` they all have the same identifier. If a lookup fails, Passage keeps the last list and logs a warning.
+Every IP address becomes a target of its own. The targets are named after the hostname and port, so with `a` they all have the same identifier. IPv4 addresses come first. If a name has no records anymore, its targets are gone with the next lookup. If the lookup fails, Passage keeps the last list and logs a warning.
 
 | Metadata | Description |
 |----------|-------------|
