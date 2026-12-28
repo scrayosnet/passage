@@ -1,0 +1,80 @@
+---
+// The protocol breakpoints of tests/client_conformance.rs.
+const versions = [
+	{ name: '1.20.6', protocol: 766 },
+	{ name: '1.21', protocol: 767 },
+	{ name: '1.21.2', protocol: 768 },
+	{ name: '1.21.6', protocol: 771 },
+	{ name: '1.21.9', protocol: 773 },
+	{ name: '26.2', protocol: 776 },
+	{ name: '26.3', protocol: 777 },
+	{ name: '26.4', protocol: 778 },
+];
+---
+
+<ol class="not-content" aria-label="Tested versions of Minecraft">
+	{versions.map(({ name, protocol }) => (
+		<li>
+			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5" /></svg>
+			<strong>{name}</strong>
+			<span>Protocol {protocol}</span>
+		</li>
+	))}
+</ol>
+
+<style>
+	ol {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border-radius: 1.75rem;
+		background: var(--landing-raised);
+		overflow: clip;
+	}
+	li {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		column-gap: 0.75rem;
+		align-items: center;
+		padding: 1.5rem 1.75rem;
+		/* Lines between the cells only: the outer ones are clipped. */
+		margin: 0 -1px -1px 0;
+		border: solid var(--sl-color-gray-5);
+		border-width: 0 1px 1px 0;
+	}
+	svg {
+		width: 1.25rem;
+		fill: none;
+		stroke: #43b787;
+		stroke-width: 2.25;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	strong {
+		font-family: var(--font-display);
+		font-size: 1.5rem;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		line-height: 1.2;
+		color: var(--sl-color-white);
+	}
+	span {
+		grid-column: 2;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	@media (max-width: 48rem) {
+		ol {
+			grid-template-columns: 1fr 1fr;
+		}
+		li {
+			padding: 1.125rem 1rem;
+			column-gap: 0.5rem;
+		}
+		strong {
+			font-size: 1.25rem;
+		}
+	}
+</style>

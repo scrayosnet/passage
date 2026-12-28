@@ -1,0 +1,118 @@
+---
+import Default from '@astrojs/starlight/components/Hero.astro';
+import * as scene from './landing/scene';
+import Sprites from './landing/Sprites.astro';
+import TransferDemo from './landing/TransferDemo.astro';
+import { paint } from './landing/voxel';
+
+// The 404 page renders a hero as well, but only the landing page gets the scene.
+const isLanding = Astro.url.pathname === '/';
+---
+
+{isLanding ? (
+	<Sprites />
+	<div class="landing-hero">
+		<Default />
+		<TransferDemo />
+	</div>
+) : (
+	<div class="lost">
+		<svg viewBox="-100 -110 200 190" aria-hidden="true" stroke-width="0.6" stroke-linejoin="round">
+			<g set:html={paint(scene.rock())} />
+			<g transform="translate(-4 26)" set:html={paint(scene.player({ hair: '#5b2c83', skin: '#e9b48c', shirt: '#2f9e9a', legs: '#39406b' }))} />
+		</svg>
+		<Default />
+	</div>
+)}
+
+<style>
+	.lost {
+		display: grid;
+		justify-items: center;
+		gap: 1rem;
+		padding-block: 10svh;
+	}
+	.lost > svg {
+		width: min(20rem, 70vw);
+	}
+	.lost :global(.hero) {
+		grid-template-columns: 100%;
+		padding-block: 0;
+	}
+	.lost :global(.stack) {
+		text-align: center;
+	}
+	.lost :global(.copy) {
+		align-items: center;
+	}
+
+	:global(:root:has(.landing-hero)) {
+		--sl-content-width: 78rem;
+	}
+	:global(body:has(.landing-hero)) {
+		overflow-x: clip;
+	}
+	/* The sky starts behind the header, which only gets its background once the page scrolls. */
+	@supports (animation-timeline: scroll()) {
+		:global(body:has(.landing-hero) header.header) {
+			animation: header-background linear both;
+			animation-timeline: scroll();
+			animation-range: 0 12rem;
+		}
+	}
+	@keyframes header-background {
+		from {
+			border-color: transparent;
+			background-color: transparent;
+			backdrop-filter: none;
+		}
+	}
+
+	.landing-hero {
+		position: relative;
+		z-index: 0;
+		width: 100vw;
+		margin-top: calc(-1.5rem - var(--sl-nav-height));
+		margin-inline: calc(50% - 50vw);
+		padding: calc(var(--sl-nav-height) + clamp(2.5rem, 7svh, 5rem)) var(--sl-content-pad-x) clamp(2rem, 5svh, 3.5rem);
+		overflow: clip;
+		background: var(--sky);
+	}
+	.landing-hero :global(.hero) {
+		grid-template-columns: 100%;
+		padding-block: 0;
+	}
+	.landing-hero :global(.stack) {
+		gap: 1.75rem;
+		text-align: center;
+	}
+	.landing-hero :global(.copy) {
+		align-items: center;
+		gap: 1.25rem;
+	}
+	.landing-hero :global(h1) {
+		max-width: none;
+		font-size: clamp(2.5rem, 1.5rem + 3.4vw, 4.5rem);
+		font-weight: 700;
+		line-height: 1;
+		letter-spacing: -0.035em;
+	}
+	@media (min-width: 64rem) {
+		/* Exactly wide enough to break after the comma. */
+		.landing-hero :global(h1) {
+			max-width: 14.2em;
+			text-wrap: wrap;
+		}
+	}
+	.landing-hero :global(.tagline) {
+		max-width: 44rem;
+		font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
+		line-height: 1.55;
+		color: var(--sl-color-gray-1);
+		text-wrap: balance;
+	}
+	.landing-hero :global(.actions) {
+		justify-content: center;
+		gap: 0.75rem;
+	}
+</style>

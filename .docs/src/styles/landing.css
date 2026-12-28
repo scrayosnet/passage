@@ -1,0 +1,88 @@
+/* The sky that all pages share and the sections of the landing page, see src/content/docs/index.mdx. */
+:root {
+    --landing-raised: #211a2d;
+    --landing-inset: #191322;
+    /* Dusk in dark mode, a clear day in light mode. */
+    --sky: linear-gradient(#17112a, #241743 30%, #4a2560 55%, #a03f5f 76%, #f08a52 92%);
+    --sky-fade: linear-gradient(#2a1a4d, #4a256088 55%, transparent);
+    --orb: #fff3d6;
+    --cloud-top: #6d4a78;
+    --cloud-left: #4d3460;
+    --cloud-right: #38264b;
+    --paper-top: #ffffff;
+    --paper-left: #e9e4f5;
+    --paper-right: #b3a8cc;
+}
+:root[data-theme='light'] {
+    --landing-raised: #f4f1f8;
+    --landing-inset: #ffffff;
+    --sky: linear-gradient(#7fc1f7, #b5dcfb 45%, #e6f4ff 80%);
+    --sky-fade: linear-gradient(#a9d6fa, #d3eafd 55%, transparent);
+    --orb: #fff6c9;
+    --cloud-top: #ffffff;
+    --cloud-left: #e4eefa;
+    --cloud-right: #cbdcf0;
+}
+
+.landing-section {
+    padding-top: clamp(4.5rem, 10vw, 8.5rem);
+}
+.landing-section h2 {
+    max-width: 22ch;
+    font-size: clamp(2rem, 1.5rem + 2.2vw, 3.25rem) !important;
+    font-weight: 700 !important;
+    line-height: 1.05 !important;
+    letter-spacing: -0.025em;
+}
+/* Anchor links help in the docs, but only add noise to a landing page. */
+.landing-section .sl-anchor-link {
+    display: none;
+}
+.landing-section > .sl-heading-wrapper + p {
+    max-width: 58ch;
+    margin-top: 1.25rem;
+    margin-bottom: 3rem;
+    font-size: var(--sl-text-lg);
+}
+
+.landing-start {
+    position: relative;
+    display: grid;
+    gap: 2.5rem;
+    margin-block: clamp(4.5rem, 10vw, 8.5rem) 5rem;
+    padding: clamp(1.5rem, 5vw, 4.5rem);
+    padding-bottom: clamp(12rem, 20vw, 15rem);
+    border-radius: 2rem;
+    overflow: clip;
+    background: var(--sky);
+}
+.landing-start > .scenery {
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    width: max(100%, 60rem);
+    max-width: none;
+    translate: -50% 0;
+}
+.landing-start > :not(.scenery) {
+    z-index: 1;
+    min-width: 0;
+    margin: 0 !important;
+}
+.landing-start.landing-section h2 {
+    font-size: clamp(2rem, 1.5rem + 1.6vw, 2.75rem) !important;
+}
+.landing-start p {
+    margin-block: 1.25rem 2rem;
+    max-width: 40ch;
+}
+.landing-start .sl-link-button {
+    margin: 0 0.5rem 0.5rem 0;
+}
+@media (min-width: 64rem) {
+    .landing-start {
+        grid-template-columns: 2fr 3fr;
+        align-items: center;
+        gap: 4rem;
+    }
+}

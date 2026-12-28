@@ -1,0 +1,14 @@
+---
+import { Font } from 'astro:assets';
+import Default from '@astrojs/starlight/components/Head.astro';
+
+const preview = new URL('/opengraph.png', Astro.site).href;
+---
+
+<Default />
+<Font cssVariable="--font-display" preload />
+<Font cssVariable="--font-body" preload />
+<meta property="og:image" content={preview} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="A glowing portal on a floating voxel island next to the words: Send players to the right server" />
