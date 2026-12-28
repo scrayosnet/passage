@@ -46,7 +46,11 @@ impl Packet for ServerStatusResponsePacket {
 
     fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
         // The client would report a broken packet, and nobody would know why.
-        let length = self.body.encode_utf16().count();
+        // UTF-16 never has more units than UTF-8 has bytes, so few bodies have to be counted.
+        let mut length = self.body.len();
+        if length > MAX_BODY_LEN {
+            length = self.body.encode_utf16().count();
+        }
         if length > MAX_BODY_LEN {
             return Err(WireError::LengthLimit {
                 field: "body",

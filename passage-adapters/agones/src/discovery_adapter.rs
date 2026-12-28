@@ -157,7 +157,7 @@ impl AgonesDiscoveryAdapter {
                 .api
                 .create(&kube::api::PostParams::default(), &allocation)
                 .await;
-            let mut result = match result {
+            let result = match result {
                 Ok(result) => result,
                 Err(err) if is_transient(&err) && attempt < self.config.backoff.max_attempts => {
                     warn!(err = %err, attempt, "agones allocation failed, retrying");
@@ -179,14 +179,10 @@ impl AgonesDiscoveryAdapter {
             // Convert the allocation (if any) into a target.
             match status.state.as_deref() {
                 Some("Allocated") => {
-                    resolve_address(&mut result).await.map_err(|err| {
-                        AdapterError::FailedParse {
-                            adapter_type: ADAPTER_TYPE,
-                            cause: Box::new(err),
-                        }
-                    })?;
-                    let target: Target =
-                        result.try_into().map_err(|err| AdapterError::FailedParse {
+                    let target = resolve_address(result)
+                        .await
+                        .and_then(Target::try_from)
+                        .map_err(|err| AdapterError::FailedParse {
                             adapter_type: ADAPTER_TYPE,
                             cause: Box::new(err),
                         })?;
@@ -243,7 +239,9 @@ fn is_transient(err: &kube::Error) -> bool {
 
 /// Replaces the hostname that some clusters report as the address of a server with its IP address.
 /// IPv4 is preferred, because every player can reach it.
-async fn resolve_address(allocation: &mut GameServerAllocation) -> Result<(), AgonesError> {
+async fn resolve_address(
+    mut allocation: GameServerAllocation,
+) -> Result<GameServerAllocation, AgonesError> {
     let identifier = allocation.metadata.name.clone().unwrap_or_default();
     let Some(address) = allocation
         .status
@@ -251,7 +249,7 @@ async fn resolve_address(allocation: &mut GameServerAllocation) -> Result<(), Ag
         .and_then(|status| status.address.as_mut())
         .filter(|address| address.parse::<IpAddr>().is_err())
     else {
-        return Ok(());
+        return Ok(allocation);
     };
 
     let ips: Vec<IpAddr> = match tokio::net::lookup_host((address.as_str(), 0)).await {
@@ -270,7 +268,7 @@ async fn resolve_address(allocation: &mut GameServerAllocation) -> Result<(), Ag
             hostname: address.clone(),
         })?;
     *address = ip.to_string();
-    Ok(())
+    Ok(allocation)
 }
 
 impl DiscoveryAdapter for AgonesDiscoveryAdapter {

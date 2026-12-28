@@ -152,12 +152,6 @@ fn literal(text: String) -> Value {
     Value::Compound(HashMap::from([("text".to_owned(), Value::String(text))]))
 }
 
-/// Whether NBT writes `text` as ordinary UTF-8. It has encodings of its own for NUL and for everything
-/// that takes four bytes, such as emoji.
-fn is_plain(text: &str) -> bool {
-    text.bytes().all(|byte| byte != 0 && byte < 0xF0)
-}
-
 /// A chat component, held as the JSON the rest of the world speaks.
 ///
 /// On the wire it is NBT (from 1.20.3 on), in one of two shapes: a bare `TAG_String` for a literal
@@ -238,7 +232,8 @@ impl Property for TextComponent {
                 actual: length,
             });
         }
-        if !is_plain(&self.0) {
+        // Anything else than ordinary UTF-8 is left to the NBT encoder.
+        if length != bytes.len() {
             return Nbt(literal(self.0.to_string())).encode(w, version, field);
         }
         w.u8(TAG_STRING);

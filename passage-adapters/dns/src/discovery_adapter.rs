@@ -331,6 +331,10 @@ mod tests {
     const TYPE_A: u16 = 1;
     const TYPE_SRV: u16 = 33;
 
+    const NO_ERROR: u8 = 0;
+    const SERVER_FAILURE: u8 = 2;
+    const NO_SUCH_NAME: u8 = 3;
+
     /// Encodes a name as the labels of a DNS message.
     fn name(name: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -352,61 +356,23 @@ mod tests {
     /// A name server that knows a few SRV records and the A record of a lobby, and the resolver that
     /// asks it. Everything about `broken.example.net` fails, and other names do not exist.
     async fn resolver() -> SearchResolver {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("binds");
-        let port = socket.local_addr().expect("an address").port();
-        tokio::spawn(async move {
-            let mut query = [0u8; 512];
-            loop {
-                let (_, peer) = socket.recv_from(&mut query).await.expect("reads");
-                // The question starts after the header, and its name ends with an empty label.
-                let end = 12 + query[12..].iter().position(|b| *b == 0).expect("a name") + 1;
-                let kind = u16::from_be_bytes([query[end], query[end + 1]]);
-                let question = &query[12..end + 4];
-                let asks = |domain: &str| question.starts_with(&name(domain));
-                let records = match kind {
-                    TYPE_A if asks("lobby.example.net") => vec![vec![203, 0, 113, 10]],
-                    TYPE_SRV if asks("_minecraft._tcp.example.net") => {
-                        vec![srv("lobby.example.net")]
-                    }
-                    TYPE_SRV if asks("_partly._tcp.example.net") => vec![
-                        srv("broken.example.net"),
-                        srv("gone.example.net"),
-                        srv("lobby.example.net"),
-                    ],
-                    TYPE_SRV if asks("_broken._tcp.example.net") => vec![srv("broken.example.net")],
-                    _ => Vec::new(),
-                };
-                // No error, a failure of the server, or a name that does not exist.
-                let code = match records.is_empty() {
-                    false => 0x80,
-                    true if asks("broken.example.net") => 0x82,
-                    true if asks("lobby.example.net") => 0x80,
-                    true => 0x83,
-                };
-
-                let mut answer = query[..2].to_vec();
-                answer.extend([0x81, code, 0, 1, 0, records.len() as u8, 0, 0, 0, 0]);
-                answer.extend(question);
-                for data in records {
-                    // The name of the question, the type, the class, a minute, and the record.
-                    answer.extend([0xC0, 12]);
-                    answer.extend(kind.to_be_bytes());
-                    answer.extend([0, 1, 0, 0, 0, 60]);
-                    answer.extend((data.len() as u16).to_be_bytes());
-                    answer.extend(data);
-                }
-                socket.send_to(&answer, peer).await.expect("writes");
-            }
-        });
-
-        let mut connection = ConnectionConfig::udp();
-        connection.port = port;
-        let mut server = NameServerConfig::udp(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        server.connections = vec![connection];
-        let config = ResolverConfig::from_name_servers(vec![server]);
-        SearchResolver::new(config, ResolverOpts::default()).expect("a resolver")
+        searching_resolver(|name, kind| match (name, kind) {
+            ("broken.example.net", _) => (SERVER_FAILURE, vec![]),
+            ("lobby.example.net", TYPE_A) => (NO_ERROR, vec![vec![203, 0, 113, 10]]),
+            ("lobby.example.net", _) => (NO_ERROR, vec![]),
+            ("_minecraft._tcp.example.net", TYPE_SRV) => (NO_ERROR, vec![srv("lobby.example.net")]),
+            ("_partly._tcp.example.net", TYPE_SRV) => (
+                NO_ERROR,
+                vec![
+                    srv("broken.example.net"),
+                    srv("gone.example.net"),
+                    srv("lobby.example.net"),
+                ],
+            ),
+            ("_broken._tcp.example.net", TYPE_SRV) => (NO_ERROR, vec![srv("broken.example.net")]),
+            _ => (NO_SUCH_NAME, vec![]),
+        })
+        .await
     }
 
     /// Waits for the targets of the first refresh.
@@ -582,10 +548,6 @@ mod tests {
         config.set_domain("corp.example.".parse().expect("a name"));
         SearchResolver::new(config, ResolverOpts::default()).expect("a resolver")
     }
-
-    const NO_ERROR: u8 = 0;
-    const SERVER_FAILURE: u8 = 2;
-    const NO_SUCH_NAME: u8 = 3;
 
     /// The identifiers an adapter knows before and after its name server starts to fail.
     async fn before_and_after_a_failure(

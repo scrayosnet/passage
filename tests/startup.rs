@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -22,8 +21,8 @@ impl Drop for Passage {
 }
 
 /// Writes `yaml` to a file of its own.
-fn config(name: &str, yaml: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("startup-{name}.yaml"));
+fn config(name: &str, yaml: &str) -> String {
+    let path = format!("{}/startup-{name}.yaml", env!("CARGO_TARGET_TMPDIR"));
     fs::write(&path, yaml).expect("writes the configuration");
     path
 }
@@ -157,7 +156,7 @@ fn an_icon_may_be_larger_than_the_packets_of_clients() {
             "routes: [{{ status: {{ type: fixed, favicon: 'data:image/png;base64,{icon}' }} }}]"
         ),
     );
-    let (_passage, address) = start(&path.to_string_lossy(), &[]);
+    let (_passage, address) = start(&path, &[]);
     let answer = String::from_utf8_lossy(&status(address)).into_owned();
     assert!(answer.contains(&icon));
 }
@@ -165,11 +164,11 @@ fn an_icon_may_be_larger_than_the_packets_of_clients() {
 #[test]
 fn an_empty_secret_is_refused() {
     let path = config("secret", "auth_secret: ''");
-    let error = refuse(&path.to_string_lossy(), &[]);
+    let error = refuse(&path, &[]);
     assert!(error.contains("auth_secret"), "{error}");
 
     let path = config("secret-variable", "auth_secret: something");
-    let error = refuse(&path.to_string_lossy(), &[("PASSAGE_AUTH_SECRET", "")]);
+    let error = refuse(&path, &[("PASSAGE_AUTH_SECRET", "")]);
     assert!(error.contains("auth_secret"), "{error}");
 }
 
@@ -180,7 +179,7 @@ fn a_configuration_file_that_does_not_exist_is_refused() {
 
     let path = config("secret-file", "timeout: 5");
     let variables = [("AUTH_SECRET_FILE", "does-not-exist")];
-    let error = refuse(&path.to_string_lossy(), &variables);
+    let error = refuse(&path, &variables);
     assert!(error.contains("does-not-exist"), "{error}");
 }
 
@@ -188,13 +187,13 @@ fn a_configuration_file_that_does_not_exist_is_refused() {
 fn an_empty_path_counts_as_unset() {
     // What `AUTH_SECRET_FILE: ${AUTH_SECRET_FILE}` in a compose file turns into.
     let path = config("empty-path", "timeout: 5");
-    start(&path.to_string_lossy(), &[("AUTH_SECRET_FILE", "")]);
+    start(&path, &[("AUTH_SECRET_FILE", "")]);
 }
 
 #[test]
 fn a_file_may_spell_fields_without_underscores() {
     let path = config("spelling", "maxpacketlength: 0");
-    let error = refuse(&path.to_string_lossy(), &[]);
+    let error = refuse(&path, &[]);
     assert!(error.contains("max_packet_length"), "{error}");
 }
 
@@ -212,7 +211,7 @@ fn intervals_of_zero_are_refused_without_a_panic() {
             "routes: [{ discovery: { type: dns_discovery, domain: a, record_type: srv, refresh_interval: 0 } }]",
         ),
     ] {
-        let error = refuse(&config(name, yaml).to_string_lossy(), &[]);
+        let error = refuse(&config(name, yaml), &[]);
         assert!(!error.contains("panicked"), "{name}: {error}");
     }
 }
@@ -240,7 +239,7 @@ fn packets_are_counted_and_exported_with_the_version() {
 
     let path = config("metrics", "routes: [{ hostname: '' }]");
     let (_passage, address) = start(
-        &path.to_string_lossy(),
+        &path,
         &[
             ("PASSAGE_OTEL_METRICS_ADDRESS", &endpoint),
             ("OTEL_METRIC_EXPORT_INTERVAL", "200"),

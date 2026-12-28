@@ -23,7 +23,7 @@ mod proto;
 pub mod status_adapter;
 
 use passage_adapters::AdapterError;
-use tonic::transport::Endpoint;
+use tonic::transport::{Channel, Endpoint};
 
 /// Turns `address` into the endpoint an adapter connects to.
 ///
@@ -44,6 +44,21 @@ where
         return Err(failed("TLS is not supported, use http:// instead".into()));
     }
     Ok(endpoint)
+}
+
+/// Connects an adapter to the gRPC service at `address`.
+async fn connect<D>(adapter_type: &'static str, address: D) -> Result<Channel, AdapterError>
+where
+    D: TryInto<Endpoint>,
+    D::Error: Into<tonic::codegen::StdError>,
+{
+    endpoint(adapter_type, address)?
+        .connect()
+        .await
+        .map_err(|err| AdapterError::FailedInitialization {
+            adapter_type,
+            cause: err.into(),
+        })
 }
 
 // reexport errors and adapters

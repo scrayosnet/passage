@@ -15,7 +15,7 @@ COPY . .
 # install dev dependencies and perform build process
 RUN set -eux \
  && apk add --no-cache libressl-dev musl-dev protobuf-dev protoc \
- && PASSAGE_VERSION="${PASSAGE_VERSION}" cargo build --release --features "${FEATURES}"
+ && cargo build --release --features "${FEATURES}"
 
 
 FROM scratch

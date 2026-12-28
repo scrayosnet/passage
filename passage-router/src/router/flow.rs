@@ -103,6 +103,16 @@ fn routes_with_messages(
     Arc::from(vec![Arc::new(route)])
 }
 
+/// The same route as [`routes`], with the scope that its authentication vouches for.
+fn routes_scoped(scope: AuthScope) -> Arc<[Arc<DynRoute>]> {
+    let mut routes = routes();
+    Arc::get_mut(&mut routes)
+        .and_then(|routes| Arc::get_mut(&mut routes[0]))
+        .expect("nobody else holds the route")
+        .authentication_scope = scope;
+    routes
+}
+
 /// The secret the auth cookie is signed with, for the transfer that presents one.
 const SECRET: &[u8] = b"a-shared-secret";
 
@@ -181,6 +191,22 @@ impl TestClient {
     async fn send<P: Packet>(&mut self, packet: P) {
         let frame = Frame::of(&packet, self.version, self.options).expect("encodes");
         self.framed.send(frame).await.expect("writes");
+    }
+
+    /// Sends the handshake for `address` and the login start of the player `name`.
+    async fn start_login(&mut self, address: &str, intent: Intent, name: &str, id: u128) {
+        self.send(handshake::ClientIntentionPacket {
+            protocol_version: self.version,
+            server_address: address.into(),
+            server_port: 25_565,
+            next_state: intent,
+        })
+        .await;
+        self.send(login::ClientLoginStartPacket {
+            name: name.into(),
+            uuid: Uuid::from_u128(id),
+        })
+        .await;
     }
 
     /// Sends a packet under an ID of the test's choosing, for the versions where the packet has
@@ -564,11 +590,7 @@ async fn an_auth_cookie_of_another_player_address_is_ignored() {
 #[tokio::test]
 async fn an_auth_cookie_of_a_service_counts_for_one_address_query() {
     // The adapter takes any name, so the name that is logged in tells whether it was asked.
-    let mut routes = routes();
-    Arc::get_mut(&mut routes)
-        .and_then(|routes| Arc::get_mut(&mut routes[0]))
-        .expect("nobody else holds the route")
-        .authentication_scope = AuthScope::PerAddress("http://a".to_owned());
+    let routes = routes_scoped(AuthScope::PerAddress("http://a".to_owned()));
 
     let mut cookie = None;
     for (address, intent, name) in [
@@ -577,20 +599,7 @@ async fn an_auth_cookie_of_a_service_counts_for_one_address_query() {
     ] {
         let (mut client, served) = serve_routes(Arc::clone(&routes), Some(SECRET));
         client.version = versions::V26_4;
-        client
-            .send(handshake::ClientIntentionPacket {
-                protocol_version: versions::V26_4,
-                server_address: address.into(),
-                server_port: 25_565,
-                next_state: intent,
-            })
-            .await;
-        client
-            .send(login::ClientLoginStartPacket {
-                name: name.into(),
-                uuid: Uuid::from_u128(1),
-            })
-            .await;
+        client.start_login(&address, intent, name, 1).await;
         if let Some(payload) = cookie.take() {
             let request = client.expect::<login::ServerCookieRequestPacket>().await;
             assert_eq!(request.key, AuthCookie::KEY);
@@ -654,29 +663,14 @@ async fn transfer_with_an_auth_cookie(
     client_addr: SocketAddr,
     expected: &str,
 ) {
-    let mut routes = routes();
-    Arc::get_mut(&mut routes)
-        .and_then(|routes| Arc::get_mut(&mut routes[0]))
-        .expect("nobody else holds the route")
-        .authentication_scope = route_scope.clone();
+    let routes = routes_scoped(route_scope.clone());
     let (mut client, served) = serve_routes(routes, Some(SECRET));
     client.version = version;
 
+    // The name in the login start is not what a transferred player is known by: the cookie is,
+    // because that one is signed.
     client
-        .send(handshake::ClientIntentionPacket {
-            protocol_version: version,
-            server_address: HOST.into(),
-            server_port: 25_565,
-            next_state: Intent::Transfer,
-        })
-        .await;
-    client
-        .send(login::ClientLoginStartPacket {
-            // The name in the login start is not what a transferred player is known by: the cookie
-            // is, because that one is signed.
-            name: "Impostor".into(),
-            uuid: Uuid::from_u128(1),
-        })
+        .start_login(HOST, Intent::Transfer, "Impostor", 1)
         .await;
 
     // A transfer is asked for the auth cookie, in the clear, before anything is encrypted.
@@ -786,20 +780,7 @@ async fn login(
 ) {
     let (mut client, served) = serve_routes(routes, None);
     client.version = version;
-    client
-        .send(handshake::ClientIntentionPacket {
-            protocol_version: version,
-            server_address: HOST.into(),
-            server_port: 25_565,
-            next_state: Intent::Login,
-        })
-        .await;
-    client
-        .send(login::ClientLoginStartPacket {
-            name: "Hydrofin".into(),
-            uuid: Uuid::from_u128(7),
-        })
-        .await;
+    client.start_login(HOST, Intent::Login, "Hydrofin", 7).await;
     let request = client.expect().await;
     (client, served, request)
 }
@@ -1191,43 +1172,13 @@ fn held_authentication() -> (Arc<[Arc<DynRoute>]>, crate::adapter::held::Release
     (routes, release, hashes)
 }
 
-/// Opens a 26.4 login and stops at the encryption request.
-async fn awaiting_the_key_exchange(
-    routes: Arc<[Arc<DynRoute>]>,
-) -> (
-    TestClient,
-    JoinHandle<Option<&'static str>>,
-    login::ServerEncryptionRequestPacket,
-) {
-    let (mut client, served) = serve_routes(routes, None);
-    client.version = versions::V26_4;
-    client
-        .send(handshake::ClientIntentionPacket {
-            protocol_version: versions::V26_4,
-            server_address: HOST.into(),
-            server_port: 25_565,
-            next_state: Intent::Login,
-        })
-        .await;
-    client
-        .send(login::ClientLoginStartPacket {
-            name: "Hydrofin".into(),
-            uuid: Uuid::from_u128(7),
-        })
-        .await;
-    let encryption = client
-        .expect::<login::ServerEncryptionRequestPacket>()
-        .await;
-    (client, served, encryption)
-}
-
 #[tokio::test]
 async fn a_26_4_client_is_asked_to_encrypt_only_once_the_session_server_vouched_for_it() {
     // The session server is asked with the hash both sides derived from the key exchange, and the
     // options that switch encryption on only follow its answer -- in the clear, as the client does
     // not read encrypted before it is asked to.
     let (routes, release, hashes) = held_authentication();
-    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, encryption) = login(routes, versions::V26_4).await;
     assert!(encryption.should_authenticate);
 
     let exchange = client.key_exchange(&encryption, "Hydrofin");
@@ -1370,7 +1321,7 @@ async fn a_26_4_client_with_a_forged_signature_is_told_so_in_the_clear() {
     // Nothing is encrypted before the options are applied, so the refusal is readable -- unlike
     // the RSA handshake, where the client already encrypts when it could be refused.
     let (routes, release, hashes) = held_authentication();
-    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, encryption) = login(routes, versions::V26_4).await;
 
     let mut exchange = client.key_exchange(&encryption, "Hydrofin");
     exchange.signature[0] ^= 1;
@@ -1400,7 +1351,7 @@ async fn a_26_4_client_cannot_answer_with_the_rsa_handshake() {
     // The shape of the response follows the version, so an RSA answer from a 26.4 client is not
     // even read as one: the key it would decode as is no X25519 key.
     let (routes, release, _) = held_authentication();
-    let (mut client, served, _) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, _) = login(routes, versions::V26_4).await;
     client
         .send_as(
             0x01,

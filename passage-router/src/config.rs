@@ -51,6 +51,7 @@ use config::{
 use passage_adapters::authentication::Profile;
 use passage_adapters::backoff::ExponentialBackoff;
 use passage_adapters::{Protocol, Target};
+use passage_core::common::MAX_SERVER_ID_LEN;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
@@ -68,9 +69,6 @@ pub const DEFAULT_MAX_PACKET_LENGTH: usize = 10_000;
 
 /// The durations in seconds that make sense. Far longer ones overflow the clock.
 const DURATION: std::ops::RangeInclusive<u64> = 1..=365 * 24 * 60 * 60;
-
-/// The longest server ID a client accepts.
-const MAX_SERVER_ID_LEN: usize = 20;
 
 /// The default auth cookie expiry time in seconds.
 pub const DEFAULT_AUTH_COOKIE_EXPIRY: u64 = 6 * 60 * 60;
@@ -828,7 +826,9 @@ impl Config {
             if let AuthenticationAdapter::Mojang(config) = &route.authentication
                 && (config.server_id.len() > MAX_SERVER_ID_LEN || !config.server_id.is_ascii())
             {
-                return fail("`server_id` must be at most 20 ASCII characters");
+                return fail(&format!(
+                    "`server_id` must be at most {MAX_SERVER_ID_LEN} ASCII characters"
+                ));
             }
         }
         Ok(())

@@ -1,4 +1,4 @@
-use crate::endpoint;
+use crate::connect;
 use crate::proto::LocalizationRequest;
 use crate::proto::localization_client::LocalizationClient;
 use passage_adapters::localization::LocalizationAdapter;
@@ -35,12 +35,7 @@ impl GrpcLocalizationAdapter {
         D::Error: Into<tonic::codegen::StdError>,
     {
         Ok(Self {
-            client: LocalizationClient::connect(endpoint(ADAPTER_TYPE, address)?)
-                .await
-                .map_err(|err| AdapterError::FailedInitialization {
-                    adapter_type: ADAPTER_TYPE,
-                    cause: err.into(),
-                })?,
+            client: LocalizationClient::new(connect(ADAPTER_TYPE, address).await?),
         })
     }
 
