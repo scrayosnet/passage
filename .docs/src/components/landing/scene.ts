@@ -288,16 +288,33 @@ export interface Outfit {
 	legs: string;
 }
 
-/** A player in the usual proportions, looking towards the bottom left. */
-export function player({ hair, skin, shirt, legs }: Outfit) {
+/**
+ * A player in the usual proportions. They stand and look towards the bottom left, or walk to the top right with their
+ * back to us. The stride is the side of the leg in front.
+ */
+export function player({ hair, skin, shirt, legs }: Outfit, stride?: 1 | -1) {
 	const voxels = new Voxels();
-	voxels.box([-4, 0, 0], [-1, 3, 11], legs).box([0, 0, 0], [3, 3, 11], legs);
-	voxels.box([-4, 0, 0], [3, 3, 1], '#3b3347');
+	/** An arm or a leg that swings around its upper end. */
+	const limb = (x: number, bottom: number, top: number, swing: number, color: (z: number) => string) => {
+		for (let z = bottom; z <= top; z++) {
+			const shift = Math.round(((top - z) / (top - bottom)) * 4 * swing);
+			voxels.box([x, -shift, z], [x + 3, 3 - shift, z], color(z));
+		}
+	};
+	const swing = stride ?? 0;
+	const leg = (z: number) => (z < 2 ? '#3b3347' : legs);
+	const arm = (z: number) => (z < 18 ? skin : shirt);
+	limb(-4, 0, 11, swing, leg);
+	limb(0, 0, 11, -swing, leg);
 	voxels.box([-4, 0, 12], [3, 3, 23], shirt);
-	voxels.box([-8, 0, 12], [-5, 3, 23], shirt).box([4, 0, 12], [7, 3, 23], shirt);
-	voxels.box([-8, 0, 12], [-5, 3, 17], skin).box([4, 0, 12], [7, 3, 17], skin);
-	voxels.box([-4, -2, 24], [3, 5, 31], skin);
-	voxels.box([-4, -2, 30], [3, 5, 31], hair).box([-4, -2, 26], [3, 1, 31], hair);
-	voxels.set(-3, 5, 27, '#ffffff').set(-2, 5, 27, '#3b2a55').set(1, 5, 27, '#3b2a55').set(2, 5, 27, '#ffffff');
+	limb(-8, 12, 23, -swing, arm);
+	limb(4, 12, 23, swing, arm);
+	voxels.box([-4, -2, 24], [3, 5, 31], skin).box([-4, -2, 30], [3, 5, 31], hair);
+	if (stride) {
+		voxels.box([-4, 2, 25], [3, 5, 31], hair);
+	} else {
+		voxels.box([-4, -2, 26], [3, 1, 31], hair);
+		voxels.set(-3, 5, 27, '#ffffff').set(-2, 5, 27, '#3b2a55').set(1, 5, 27, '#3b2a55').set(2, 5, 27, '#ffffff');
+	}
 	return voxels.render(1.15).layers.base;
 }

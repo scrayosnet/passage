@@ -115,8 +115,11 @@ const servers = islands.map(({ via, ...island }, i) => {
 				<path class="cable" d={route} />
 				<path class="traffic" d={route} />
 				<path class="jump" d={route} pathLength="100" />
-				<g transform={`translate(${hub.x} ${hub.y}) scale(${hub.scale}) translate(-52 44)`}>
-					<use class="visitor" href={`#sprite-${id}-player`} />
+				<g transform={`translate(${hub.x} ${hub.y}) scale(${hub.scale}) translate(-60 40)`}>
+					<g class="visitor">
+						<use class="step" href={`#sprite-${id}-step0`} />
+						<use class="step" href={`#sprite-${id}-step1`} />
+					</g>
 				</g>
 			</g>
 		))}
@@ -253,7 +256,13 @@ const servers = islands.map(({ via, ...island }, i) => {
 		}
 		/* Once after loading: walk into the portal, jump, land on the island. */
 		:global([data-intro]) .visitor {
-			animation: walk 1.2s var(--delay) ease-in;
+			animation: walk 1.2s var(--delay) linear;
+		}
+		:global([data-intro]) .step {
+			animation: step 0.4s var(--delay) step-end infinite;
+		}
+		:global([data-intro]) .step + .step {
+			animation-delay: calc(var(--delay) - 0.2s);
 		}
 		:global([data-intro]) .jump {
 			animation: jump 0.8s calc(var(--delay) + 1.05s) ease-in-out;
@@ -276,8 +285,11 @@ const servers = islands.map(({ via, ...island }, i) => {
 	@keyframes walk {
 		0% { opacity: 0; transform: translate(-24px, 12px); }
 		20% { opacity: 1; }
-		90% { opacity: 1; }
-		100% { opacity: 0; transform: translate(50px, -25px); }
+		85% { opacity: 1; }
+		100% { opacity: 0; transform: translate(70px, -35px); }
+	}
+	@keyframes step {
+		50% { visibility: hidden; }
 	}
 	@keyframes jump {
 		0% { opacity: 1; stroke-dashoffset: 23; }
