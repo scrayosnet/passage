@@ -7,16 +7,6 @@ sidebar:
 
 Passage is busy only while players log in. Once they are on a server, they no longer cost anything. How much capacity you need depends on how many people join per second, not on how many are online.
 
-As a reference, the [load test](https://github.com/scrayosnet/passage/blob/main/benches/logins.rs) reaches these numbers on an Apple M4. Its players run on the same machine and are not checked at Mojang, so expect less on a rented server:
-
-| | Ten cores | One thread |
-|---|---|---|
-| Logins per second | 8,000 | 1,600 |
-| 1,000 players at the same moment | up to 0.3 s | up to 2.1 s |
-| Memory at the peak | 23 MB | 21 MB |
-
-Run it on your own hardware with `cargo bench --bench logins`.
-
 One instance is therefore enough for many networks. The better reason to run several is that nobody can join while the only one is down.
 
 ```mermaid
@@ -108,7 +98,17 @@ Do not scale by memory, which hardly depends on the load. To react to an event b
 
 ## How much do I need?
 
-We do not publish numbers, because they would mislead you. The cost of a login depends mostly on your adapters, and a slow one keeps connections open for longer. Measure it instead:
+Passage itself needs little. The [load test](https://github.com/scrayosnet/passage/blob/main/benches/logins.rs) reaches these numbers on an Apple M4:
+
+| | Ten cores | One thread |
+|---|---|---|
+| Logins per second | 8,000 | 1,600 |
+| 1,000 players at the same moment | up to 0.3 s | up to 2.1 s |
+| Memory at the peak | 23 MB | 21 MB |
+
+Do not plan with them directly. The players run on the same machine and are not checked at Mojang, and a rented server is usually slower. You can run the test on your own hardware with `cargo bench --bench logins`.
+
+In practice, the cost of a login depends mostly on your adapters, and a slow one keeps connections open for longer. So measure your own setup:
 
 1. Start with two instances and the resources above.
 2. Watch CPU usage and [`adapter_duration`](/advanced/observability/#metrics) when many players join, for example after a restart of your network.
