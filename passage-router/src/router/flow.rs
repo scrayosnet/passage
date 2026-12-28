@@ -562,6 +562,65 @@ async fn an_auth_cookie_of_another_player_address_is_ignored() {
 }
 
 #[tokio::test]
+async fn an_auth_cookie_of_a_service_counts_for_one_address_query() {
+    // The adapter takes any name, so the name that is logged in tells whether it was asked.
+    let mut routes = routes();
+    Arc::get_mut(&mut routes)
+        .and_then(|routes| Arc::get_mut(&mut routes[0]))
+        .expect("nobody else holds the route")
+        .authentication_scope = AuthScope::PerAddress("http://a".to_owned());
+
+    let mut cookie = None;
+    for (address, intent, name) in [
+        (HOST.to_owned(), Intent::Login, "Guest"),
+        (format!("{HOST}?area=staff"), Intent::Transfer, "Asked"),
+    ] {
+        let (mut client, served) = serve_routes(Arc::clone(&routes), Some(SECRET));
+        client.version = versions::V26_4;
+        client
+            .send(handshake::ClientIntentionPacket {
+                protocol_version: versions::V26_4,
+                server_address: address.into(),
+                server_port: 25_565,
+                next_state: intent,
+            })
+            .await;
+        client
+            .send(login::ClientLoginStartPacket {
+                name: name.into(),
+                uuid: Uuid::from_u128(1),
+            })
+            .await;
+        if let Some(payload) = cookie.take() {
+            let request = client.expect::<login::ServerCookieRequestPacket>().await;
+            assert_eq!(request.key, AuthCookie::KEY);
+            let key = request.key;
+            client
+                .send(login::ClientCookieResponsePacket { key, payload })
+                .await;
+        }
+        let encryption = client.expect().await;
+        client.answer_encryption(&encryption, name).await;
+        let request = client.expect::<login::ServerCookieRequestPacket>().await;
+        assert_eq!(request.key, SessionCookie::KEY);
+        let key = request.key;
+        client
+            .send(login::ClientCookieResponsePacket { key, payload: None })
+            .await;
+        let success = client.expect::<login::ServerLoginSuccessPacket>().await;
+        assert_eq!(success.name, name, "the service has to be asked");
+
+        client.send(login::ClientLoginAcknowledgedPacket).await;
+        client.send(client_information()).await;
+        let stored = client
+            .expect::<configuration::ServerStoreCookiePacket>()
+            .await;
+        cookie = Some(Some(stored.payload));
+        served.abort();
+    }
+}
+
+#[tokio::test]
 async fn an_auth_cookie_of_a_service_counts_for_one_hostname() {
     let service = AuthScope::PerAddress("http://a".to_owned());
     for (host, expected) in [(HOST, "Hydrofin"), ("staff.justchunks.net", "Impostor")] {

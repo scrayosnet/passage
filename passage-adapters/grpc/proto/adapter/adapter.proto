@@ -38,6 +38,7 @@ message ClientInfo {
     uint64 protocol_version = 3;
     // The query a 26.4 client may append to the server address (`host?_o=...&_id=...`), after the
     // `?` and exactly as sent. Empty if there is none; server_address never includes it.
+    // Do not authenticate by `_o` and `_id`: an auth cookie counts for all of their values.
     string server_address_query = 4;
 }
 

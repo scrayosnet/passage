@@ -54,8 +54,8 @@ pub enum AuthScope {
     /// The authentication gives everyone the same answer, wherever they connect to.
     Shared(String),
 
-    /// The service at this address decides, and is told the address that the client connects to. An
-    /// answer only counts for that one, even if other hostnames lead to the same route.
+    /// The service at this address decides, and is told the address and the query that the client
+    /// connects with. An answer only counts for those, even if others lead to the same route.
     PerAddress(String),
 }
 
@@ -67,8 +67,15 @@ impl AuthScope {
             Self::Shared(scope) => scope.clone(),
             Self::PerAddress(service) => {
                 let (host, port) = (&client.server_address, client.server_port);
-                let hash = Sha256::digest(format!("{service}\n{host}\n{port}"));
-                let hash = hash.iter().take(8).map(|byte| format!("{byte:02x}"));
+                // The client sets these two itself, and they change from one connection to the next.
+                let query = client.server_address_query.split('&');
+                let query = query
+                    .filter(|property| !matches!(property.split('=').next(), Some("_o" | "_id")));
+                let query = query.collect::<Vec<_>>().join("&");
+                // The client chooses the host, so the hash has to be long enough that nobody finds
+                // two with the same one. A host has no `?`, which keeps it apart from the query.
+                let hash = Sha256::digest(format!("{service}\n{port}\n{host}?{query}"));
+                let hash = hash.iter().take(16).map(|byte| format!("{byte:02x}"));
                 format!("grpc:{}", hash.collect::<String>())
             }
         }
@@ -112,5 +119,41 @@ impl Cookie for AuthCookie {
             return Ok(None);
         };
         Ok(Some(serde_json::from_slice(bytes)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope(host: &str, query: &str) -> String {
+        AuthScope::PerAddress("http://auth:50051".to_owned()).of(&Client {
+            server_address: host.into(),
+            server_address_query: query.into(),
+            server_port: 25_565,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_scope_of_a_service_is_too_long_to_find_two_hostnames_with_the_same_one() {
+        // With 8 bytes, it took two minutes to find one hostname of each kind.
+        let player = scope("k3zos6yoovmfb.plays.example.net", "");
+        let staff = scope("v6nnwdugxkwum.staff.example.net", "");
+        assert_ne!(player, staff);
+        assert_eq!(player.len(), "grpc:".len() + 2 * 16);
+    }
+
+    #[test]
+    fn the_scope_of_a_service_covers_the_query_but_not_what_the_client_adds() {
+        let host = "mc.example.net";
+        let plain = scope(host, "");
+        assert_eq!(scope(host, "_o=mc.example.net:25565&_id=1"), plain);
+        assert_ne!(scope(host, "area=staff"), plain);
+        assert_eq!(
+            scope(host, "_o=mc.example.net:25565&area=staff&_id=2"),
+            scope(host, "area=staff"),
+        );
+        assert_ne!(scope(host, "_other=1"), plain);
     }
 }
