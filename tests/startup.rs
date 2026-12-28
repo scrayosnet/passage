@@ -179,6 +179,33 @@ fn an_empty_secret_is_refused() {
 }
 
 #[test]
+fn a_secret_file_that_is_no_text_is_refused() {
+    let path = config("binary-secret", "timeout: 5");
+    let secret = format!("{}/startup-binary-secret", env!("CARGO_TARGET_TMPDIR"));
+    fs::write(&secret, b"secret\xFF").expect("writes the secret");
+    let error = refuse(&path, &[("AUTH_SECRET_FILE", &secret)]);
+    assert!(error.contains("UTF-8"), "{error}");
+
+    fs::write(&secret, "geheím").expect("writes the secret");
+    start(&path, &[("AUTH_SECRET_FILE", &secret)]);
+}
+
+#[cfg(feature = "sentry")]
+#[test]
+fn an_invalid_sentry_address_is_refused_without_a_panic() {
+    let path = config(
+        "sentry",
+        "sentry: { address: 'https://sentry.example.net' }",
+    );
+    let error = refuse(&path, &[]);
+    assert!(error.contains("sentry.address"), "{error}");
+    assert!(!error.contains("panicked"), "{error}");
+
+    // No address turns the reports off.
+    start(&config("sentry-off", "sentry: { debug: false }"), &[]);
+}
+
+#[test]
 fn a_configuration_file_that_does_not_exist_is_refused() {
     let error = refuse("config/does-not-exist.yaml", &[]);
     assert!(error.contains("does-not-exist"), "{error}");

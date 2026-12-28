@@ -973,6 +973,10 @@ impl Format for AuthSecretFile {
         uri: Option<&String>,
         text: &str,
     ) -> Result<Map<String, Value>, Box<dyn std::error::Error + Send + Sync>> {
+        // Invalid bytes have already been replaced, so nobody else would have the same secret.
+        if text.contains(char::REPLACEMENT_CHARACTER) {
+            return Err("the auth secret must be valid UTF-8, for example Base64".into());
+        }
         let mut result = Map::new();
 
         result.insert(
