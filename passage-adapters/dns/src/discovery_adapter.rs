@@ -1,12 +1,13 @@
 use crate::DnsError;
 use hickory_resolver::Resolver;
+use hickory_resolver::config::LookupIpStrategy;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::RData::SRV;
 use passage_adapters::discovery::DiscoveryAdapter;
 use passage_adapters::{Client, Target, metrics};
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -57,11 +58,18 @@ impl DnsDiscoveryAdapter {
         if refresh_duration == 0 {
             return Err(DnsError::InvalidRefreshInterval);
         }
-        // The name servers and search domains of the host, which is what knows internal names.
-        let resolver = Resolver::builder_tokio()
-            .and_then(|builder| builder.build())
-            .map_err(|err| DnsError::BuildFailed { cause: err })?;
-        Self::with_resolver(resolver, domain, refresh_duration, record_type)
+        Self::with_resolver(Self::resolver()?, domain, refresh_duration, record_type)
+    }
+
+    /// Builds a resolver that uses the name servers and search domains of the host, which is what
+    /// knows internal names. IPv4 comes first, because every player can reach it.
+    fn resolver() -> Result<Resolver<TokioRuntimeProvider>, DnsError> {
+        Resolver::builder_tokio()
+            .and_then(|mut builder| {
+                builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+                builder.build()
+            })
+            .map_err(|err| DnsError::BuildFailed { cause: err })
     }
 
     /// Creates the adapter on top of an existing `resolver`.
@@ -116,7 +124,21 @@ impl DnsDiscoveryAdapter {
         Ok(Self { inner, token })
     }
 
-    /// Queries SRV records and returns targets.
+    /// Resolves `name` to its addresses. A name without any is an empty list and not an error, so
+    /// that the targets go away with their records.
+    async fn lookup_ips(
+        resolver: &Resolver<TokioRuntimeProvider>,
+        name: &str,
+    ) -> Result<Vec<IpAddr>, DnsError> {
+        match resolver.lookup_ip(name).await {
+            Ok(lookup) => Ok(lookup.iter().collect()),
+            Err(err) if err.is_no_records_found() => Ok(Vec::new()),
+            Err(err) => Err(DnsError::LookupFailed { cause: err }),
+        }
+    }
+
+    /// Queries SRV records and returns targets. A record whose target cannot be resolved is skipped,
+    /// and only an error if no other is left.
     #[instrument(
         level = "debug",
         skip_all,
@@ -132,12 +154,14 @@ impl DnsDiscoveryAdapter {
         resolver: &Resolver<TokioRuntimeProvider>,
         domain: &str,
     ) -> Result<Vec<Target>, DnsError> {
-        let response = resolver
-            .srv_lookup(domain)
-            .await
-            .map_err(|err| DnsError::LookupFailed { cause: err })?;
+        let response = match resolver.srv_lookup(domain).await {
+            Ok(response) => response,
+            Err(err) if err.is_no_records_found() => return Ok(Vec::new()),
+            Err(err) => return Err(DnsError::LookupFailed { cause: err }),
+        };
 
         let mut targets = Vec::new();
+        let mut failure = None;
 
         for srv in response.answers() {
             let SRV(srv) = &srv.data else { continue };
@@ -145,12 +169,16 @@ impl DnsDiscoveryAdapter {
             let port = srv.port;
 
             // Resolve the target hostname to IP addresses
-            let lookup = resolver
-                .lookup_ip(target_name.as_str())
-                .await
-                .map_err(|err| DnsError::LookupFailed { cause: err })?;
+            let ips = match Self::lookup_ips(resolver, &target_name).await {
+                Ok(ips) => ips,
+                Err(err) => {
+                    warn!(err = %err, target = %target_name, "failed to resolve an SRV target");
+                    failure = Some(err);
+                    continue;
+                }
+            };
 
-            for ip in lookup.iter() {
+            for ip in ips {
                 let address = SocketAddr::new(ip, port);
                 let identifier = format!("{}:{}", target_name, port);
                 targets.push(Target {
@@ -166,6 +194,9 @@ impl DnsDiscoveryAdapter {
             }
         }
 
+        if let Some(err) = failure.filter(|_| targets.is_empty()) {
+            return Err(err);
+        }
         Span::current().record("targets", targets.len());
         Ok(targets)
     }
@@ -187,14 +218,9 @@ impl DnsDiscoveryAdapter {
         domain: &str,
         port: u16,
     ) -> Result<Vec<Target>, DnsError> {
-        let lookup = resolver
-            .lookup_ip(domain)
-            .await
-            .map_err(|err| DnsError::LookupFailed { cause: err })?;
-
         let mut targets = Vec::new();
 
-        for ip in lookup.iter() {
+        for ip in Self::lookup_ips(resolver, domain).await? {
             let address = SocketAddr::new(ip, port);
             let identifier = format!("{}:{}", domain, port);
 
@@ -232,7 +258,7 @@ impl DiscoveryAdapter for DnsDiscoveryAdapter {
 mod tests {
     use super::*;
     use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::Ipv4Addr;
     use tokio::net::UdpSocket;
 
     const TYPE_A: u16 = 1;
@@ -249,8 +275,15 @@ mod tests {
         bytes
     }
 
-    /// A name server that knows one SRV record and the A record it points to, and the resolver that
-    /// asks it.
+    /// The data of an SRV record with priority 1, weight 5 and port 25566.
+    fn srv(target: &str) -> Vec<u8> {
+        let mut data = vec![0, 1, 0, 5, 0x63, 0xDE];
+        data.extend(name(target));
+        data
+    }
+
+    /// A name server that knows a few SRV records and the A record of a lobby, and the resolver that
+    /// asks it. Everything about `broken.example.net` fails, and other names do not exist.
     async fn resolver() -> Resolver<TokioRuntimeProvider> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -264,23 +297,32 @@ mod tests {
                 let end = 12 + query[12..].iter().position(|b| *b == 0).expect("a name") + 1;
                 let kind = u16::from_be_bytes([query[end], query[end + 1]]);
                 let question = &query[12..end + 4];
-                let data = match kind {
-                    TYPE_A if question.starts_with(&name("lobby.example.net")) => {
-                        Some(vec![203, 0, 113, 10])
+                let asks = |domain: &str| question.starts_with(&name(domain));
+                let records = match kind {
+                    TYPE_A if asks("lobby.example.net") => vec![vec![203, 0, 113, 10]],
+                    TYPE_SRV if asks("_minecraft._tcp.example.net") => {
+                        vec![srv("lobby.example.net")]
                     }
-                    TYPE_SRV if question.starts_with(&name("_minecraft._tcp.example.net")) => {
-                        // Priority 1, weight 5, port 25566.
-                        let mut data = vec![0, 1, 0, 5, 0x63, 0xDE];
-                        data.extend(name("lobby.example.net"));
-                        Some(data)
-                    }
-                    _ => None,
+                    TYPE_SRV if asks("_partly._tcp.example.net") => vec![
+                        srv("broken.example.net"),
+                        srv("gone.example.net"),
+                        srv("lobby.example.net"),
+                    ],
+                    TYPE_SRV if asks("_broken._tcp.example.net") => vec![srv("broken.example.net")],
+                    _ => Vec::new(),
+                };
+                // No error, a failure of the server, or a name that does not exist.
+                let code = match records.is_empty() {
+                    false => 0x80,
+                    true if asks("broken.example.net") => 0x82,
+                    true if asks("lobby.example.net") => 0x80,
+                    true => 0x83,
                 };
 
                 let mut answer = query[..2].to_vec();
-                answer.extend([0x81, 0x80, 0, 1, 0, data.is_some().into(), 0, 0, 0, 0]);
+                answer.extend([0x81, code, 0, 1, 0, records.len() as u8, 0, 0, 0, 0]);
                 answer.extend(question);
-                if let Some(data) = data {
+                for data in records {
                     // The name of the question, the type, the class, a minute, and the record.
                     answer.extend([0xC0, 12]);
                     answer.extend(kind.to_be_bytes());
@@ -343,6 +385,40 @@ mod tests {
         let targets = discover("lobby.example.net", RecordType::A { port: 25_565 }).await;
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].address.to_string(), "203.0.113.10:25565");
+    }
+
+    #[tokio::test]
+    async fn a_name_without_records_has_no_targets() {
+        // Such as a service that was scaled to zero. A failure keeps the last known targets instead.
+        let resolver = resolver().await;
+        let targets = DnsDiscoveryAdapter::query_srv(&resolver, "_gone._tcp.example.net").await;
+        assert_eq!(targets.expect("is no error").len(), 0);
+        let targets = DnsDiscoveryAdapter::query_a(&resolver, "gone.example.net", 25_565).await;
+        assert_eq!(targets.expect("is no error").len(), 0);
+        DnsDiscoveryAdapter::query_a(&resolver, "broken.example.net", 25_565)
+            .await
+            .expect_err("the server failed");
+        DnsDiscoveryAdapter::query_srv(&resolver, "_broken._tcp.example.net")
+            .await
+            .expect_err("the server failed for the only target");
+    }
+
+    #[tokio::test]
+    async fn an_srv_target_that_cannot_be_resolved_is_skipped() {
+        let targets = discover("_partly._tcp.example.net", RecordType::Srv).await;
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].address.to_string(), "203.0.113.10:25566");
+    }
+
+    #[tokio::test]
+    async fn the_resolver_asks_the_name_servers_of_the_host() {
+        let host = hickory_resolver::system_conf::read_system_conf().expect("reads");
+        let resolver = DnsDiscoveryAdapter::resolver().expect("builds");
+        assert!(!host.0.name_servers().is_empty());
+        assert_eq!(
+            resolver.options().ip_strategy,
+            LookupIpStrategy::Ipv4AndIpv6
+        );
     }
 
     #[tokio::test]
