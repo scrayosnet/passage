@@ -27,7 +27,8 @@ use tonic::transport::Endpoint;
 
 /// Turns `address` into the endpoint an adapter connects to.
 ///
-/// TLS is not supported. `https` is refused, because tonic would connect without encryption.
+/// TLS is not supported. Schemes that ask for it are refused, because tonic would connect without
+/// encryption.
 fn endpoint<D>(adapter_type: &'static str, address: D) -> Result<Endpoint, AdapterError>
 where
     D: TryInto<Endpoint>,
@@ -38,7 +39,8 @@ where
         cause,
     };
     let endpoint = address.try_into().map_err(|err| failed(err.into()))?;
-    if endpoint.uri().scheme_str() == Some("https") {
+    let scheme = endpoint.uri().scheme_str().unwrap_or_default();
+    if ["https", "grpcs"].contains(&scheme.to_ascii_lowercase().as_str()) {
         return Err(failed("TLS is not supported, use http:// instead".into()));
     }
     Ok(endpoint)
@@ -60,7 +62,12 @@ mod tests {
     #[test]
     fn an_encrypted_address_is_refused_instead_of_connecting_in_the_clear() {
         assert!(endpoint("test", "http://localhost:50051").is_ok());
-        for address in ["https://localhost:50051", "HTTPS://localhost:50051"] {
+        for address in [
+            "https://localhost:50051",
+            "HTTPS://localhost:50051",
+            "grpcs://localhost:50051",
+            "GRPCS://localhost:50051",
+        ] {
             let err = endpoint("test", address).expect_err("must refuse");
             assert!(matches!(err, AdapterError::FailedInitialization { .. }));
         }
