@@ -662,6 +662,27 @@ async fn login(
     (client, served, request)
 }
 
+#[cfg(feature = "adapters-http")]
+#[tokio::test]
+async fn the_client_hashes_the_server_id_the_session_server_is_asked_with() {
+    let adapter = || {
+        let adapter = passage_adapters_http::MojangAdapter::default();
+        DynAuthenticationAdapter::Mojang(adapter.with_server_id("justchunks".to_owned()))
+    };
+    for (version, expected) in [
+        (versions::V1_20_5, "justchunks"),
+        (versions::V26_3, "justchunks"),
+        // The key exchange has a name of its own in this place.
+        (versions::V26_4, crypto::key_exchange::SERVER_NAME),
+    ] {
+        let status =
+            DynStatusAdapter::Fixed(FixedStatusAdapter::new(None, version, version, version));
+        let (_client, served, request) = login(routes_with(status, adapter()), version).await;
+        assert_eq!(request.server_id, expected);
+        served.abort();
+    }
+}
+
 #[tokio::test]
 async fn a_formatted_message_reaches_a_client_that_is_still_logging_in() {
     const MESSAGE: &str = r#"{"text":"Not today","bold":true}"#;

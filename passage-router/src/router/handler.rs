@@ -8,7 +8,7 @@ use passage_adapters::authentication::{AuthenticationAdapter, SessionProof};
 use passage_core::codec::{Aes128Cfb8, SECRET_LEN};
 use passage_core::connection::{ConnRef, DispatchError};
 use passage_core::packet::{configuration, handshake, login, status};
-use passage_core::wire::{ByteString, Bytes};
+use passage_core::wire::Bytes;
 use passage_core::{Phase, versions};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -490,9 +490,10 @@ pub(crate) async fn on_login_login_start(
     }
     Span::current().record("authenticated", authenticated);
 
-    // Whether the client is told to prove itself to Mojang first.
-    let requires_session = conn
-        .route()
+    // Whether the client is told to prove itself to Mojang first, and the server ID it does so with.
+    let route = conn.route();
+    let requires_session = route
+        .as_ref()
         .is_none_or(|route| route.authentication.requires_session());
 
     // Send the encryption message: an X25519 key exchange from 26.4 on, RSA before.
@@ -517,7 +518,9 @@ pub(crate) async fn on_login_login_start(
         let verify_token = crypto::generate_token()
             .map_err(|err| DispatchError::internal("verify_token_error", err))?;
         let request = login::ServerEncryptionRequestPacket {
-            server_id: ByteString::new(),
+            server_id: route
+                .map(|route| route.authentication.server_id().into())
+                .unwrap_or_default(),
             public_key: crypto::ENCODED_PUB.clone(),
             verify_token: verify_token.clone(),
             should_authenticate,

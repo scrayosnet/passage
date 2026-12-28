@@ -58,6 +58,19 @@ impl AuthenticationAdapter for DynAuthenticationAdapter {
         }
     }
 
+    fn server_id(&self) -> &str {
+        match self {
+            DynAuthenticationAdapter::Disabled(adapter) => adapter.server_id(),
+            DynAuthenticationAdapter::Fixed(adapter) => adapter.server_id(),
+            #[cfg(feature = "adapters-grpc")]
+            DynAuthenticationAdapter::Grpc(adapter) => adapter.server_id(),
+            #[cfg(feature = "adapters-http")]
+            DynAuthenticationAdapter::Mojang(adapter) => adapter.server_id(),
+            #[cfg(test)]
+            DynAuthenticationAdapter::Held(adapter) => adapter.server_id(),
+        }
+    }
+
     async fn authenticate(
         &self,
         client: &Client,

@@ -95,6 +95,10 @@ impl Debug for MojangAdapter {
 }
 
 impl AuthenticationAdapter for MojangAdapter {
+    fn server_id(&self) -> &str {
+        &self.server_id
+    }
+
     #[instrument(
         level = "info",
         name = "authenticate",

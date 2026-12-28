@@ -28,6 +28,12 @@ pub trait AuthenticationAdapter: Debug + Send + Sync {
         true
     }
 
+    /// The server ID this adapter hashes into the session hash of the RSA handshake. The client is
+    /// sent the same one, because both sides have to compute the same hash. Defaults to none.
+    fn server_id(&self) -> &str {
+        ""
+    }
+
     /// Authenticates a connecting player.
     fn authenticate(
         &self,
