@@ -143,6 +143,13 @@ pub async fn start(mut config: Config) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// The version of this build. A release sets `PASSAGE_VERSION` to its tag, because the version in the
+/// manifest does not follow the releases.
+pub const VERSION: &str = match option_env!("PASSAGE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// Turns the configured routes into the adapters that answer them.
 #[instrument(skip_all, fields(routes = config.routes.len()))]
 async fn build_routes(config: &mut Config) -> Result<DynRoutes, Box<dyn std::error::Error>> {

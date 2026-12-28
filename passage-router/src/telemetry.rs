@@ -5,6 +5,7 @@
 //! exported to, and the process still logs to stdout -- so a deployment without a collector behaves
 //! like one with the collector switched off, not like one that fails to start.
 
+use crate::VERSION;
 use crate::config::Config;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry::{KeyValue, global};
@@ -88,7 +89,7 @@ fn resource(environment: &str) -> Resource {
         .with_service_name(SERVICE_NAME)
         .with_schema_url(
             [
-                KeyValue::new(SERVICE_VERSION, env!("CARGO_PKG_VERSION")),
+                KeyValue::new(SERVICE_VERSION, VERSION),
                 KeyValue::new(SERVICE_NAMESPACE, SERVICE_NAMESPACE_VALUE),
                 KeyValue::new(SERVICE_INSTANCE_ID, INSTANCE_ID.to_string()),
                 KeyValue::new(DEPLOYMENT_ENVIRONMENT_NAME, environment.to_owned()),
@@ -121,7 +122,7 @@ pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Er
             sentry_config.address.clone(),
             sentry::ClientOptions {
                 debug: sentry_config.debug,
-                release: sentry::release_name!(),
+                release: Some(format!("{SERVICE_NAME}@{VERSION}").into()),
                 environment: Some(std::borrow::Cow::Owned(sentry_config.environment.clone())),
                 ..sentry::ClientOptions::default()
             },
@@ -219,7 +220,7 @@ pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Er
     subscriber.init();
 
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = VERSION,
         name = SERVICE_NAME,
         environment = config.otel.environment,
         metrics = meter_provider.is_some(),

@@ -67,6 +67,8 @@ jobs:
       with:
         context: .
         push: ${{ github.ref_type == 'tag' }}
+        build-args: |
+          PASSAGE_VERSION=${{ github.ref_type == 'tag' && steps.meta.outputs.version || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         annotations: ${{ steps.meta.outputs.annotations }}
         labels: ${{ steps.meta.outputs.labels }}

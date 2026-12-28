@@ -3,6 +3,9 @@ FROM rust:1.95-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a
 # specify rust features
 ARG FEATURES="default"
 
+# specify the version that is reported, defaults to the one in the manifest
+ARG PASSAGE_VERSION=""
+
 # specify our build directory
 WORKDIR /usr/src/passage
 
@@ -12,7 +15,7 @@ COPY . .
 # install dev dependencies and perform build process
 RUN set -eux \
  && apk add --no-cache libressl-dev musl-dev protobuf-dev protoc \
- && cargo build --release --features "${FEATURES}"
+ && PASSAGE_VERSION="${PASSAGE_VERSION}" cargo build --release --features "${FEATURES}"
 
 
 FROM scratch

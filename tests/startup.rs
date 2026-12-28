@@ -195,3 +195,48 @@ fn intervals_of_zero_are_refused_without_a_panic() {
         assert!(!error.contains("panicked"), "{name}: {error}");
     }
 }
+
+#[test]
+fn packets_are_counted_and_exported_with_the_version() {
+    // Stands in for an OpenTelemetry collector: it answers everything and keeps what it is sent.
+    let collector = TcpListener::bind("127.0.0.1:0").expect("binds");
+    let endpoint = format!(
+        "http://{}/v1/metrics",
+        collector.local_addr().expect("bound")
+    );
+    let (sender, exports) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in collector.incoming().map_while(Result::ok) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut export = Vec::new();
+            // The connection is kept open by the exporter, so the end is a pause.
+            let _ = stream.read_to_end(&mut export);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            let _ = sender.send(String::from_utf8_lossy(&export).into_owned());
+        }
+    });
+
+    let path = config("metrics", "routes: [{ hostname: '' }]");
+    let (_passage, address) = start(
+        &path.to_string_lossy(),
+        &[
+            ("PASSAGE_OTEL_METRICS_ADDRESS", &endpoint),
+            ("OTEL_METRIC_EXPORT_INTERVAL", "200"),
+        ],
+    );
+    status(address);
+
+    let started = Instant::now();
+    while started.elapsed() < PATIENCE {
+        let export = exports
+            .recv_timeout(PATIENCE)
+            .expect("metrics are exported");
+        if export.contains("packet_size") && export.contains("packet_bytes") {
+            assert!(export.contains("encoded") && export.contains("decoded"));
+            assert!(export.contains(passage_router::VERSION));
+            return;
+        }
+    }
+    panic!("the packets were never counted");
+}
