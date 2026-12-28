@@ -2,7 +2,10 @@ use crate::ProtocolVersion;
 use crate::wire::{Property, Reader, WireError, WireResult, Writer};
 use bytestring::ByteString;
 use fastnbt::{DeOpts, SerOpts, Value};
+use serde_json::{Map, Value as Json};
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::mem::discriminant;
 
 /// The tag byte of a `TAG_String`, which is the shape a plain text component takes on the wire.
 const TAG_STRING: u8 = 0x08;
@@ -52,11 +55,90 @@ impl Property for Nbt {
     }
 }
 
+/// Parses `text` as the JSON object of a formatted component, or returns `None` if it is literal text.
+///
+/// Broken JSON counts as literal text: a message that is shown raw still tells the player more than
+/// a connection that ends without one.
+pub(crate) fn parse_component(text: &str) -> Option<Map<String, Json>> {
+    text.starts_with('{')
+        .then(|| serde_json::from_str(text).ok())
+        .flatten()
+}
+
+/// Converts JSON to the NBT the client reads a component from. `null` has no counterpart in NBT, so
+/// it is left out.
+fn to_nbt(json: Json) -> Option<Value> {
+    Some(match json {
+        Json::Null => return None,
+        Json::Bool(value) => Value::Byte(value.into()),
+        Json::Number(value) => match value.as_i64() {
+            Some(value) => i32::try_from(value).map_or(Value::Long(value), Value::Int),
+            None => Value::Double(value.as_f64()?),
+        },
+        Json::String(value) => Value::String(value),
+        Json::Array(values) => Value::List(to_nbt_list(values)),
+        Json::Object(values) => Value::Compound(to_nbt_compound(values)),
+    })
+}
+
+/// Converts the fields of a JSON object to NBT.
+fn to_nbt_compound(values: Map<String, Json>) -> HashMap<String, Value> {
+    values
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, to_nbt(value)?)))
+        .collect()
+}
+
+/// Converts a JSON array to NBT. All elements of an NBT list share one type, so mixed numbers become
+/// doubles, and any other mix becomes a list of components.
+fn to_nbt_list(values: Vec<Json>) -> Vec<Value> {
+    let numeric = values.iter().all(Json::is_number);
+    let values: Vec<Value> = values.into_iter().filter_map(to_nbt).collect();
+    if values
+        .windows(2)
+        .all(|pair| discriminant(&pair[0]) == discriminant(&pair[1]))
+    {
+        return values;
+    }
+
+    values
+        .into_iter()
+        .map(|value| match value {
+            Value::Int(value) if numeric => Value::Double(value.into()),
+            Value::Long(value) if numeric => Value::Double(value as f64),
+            Value::Double(_) if numeric => value,
+            Value::Compound(_) => value,
+            Value::List(_) => Value::Compound(HashMap::from([
+                ("text".to_owned(), Value::String(String::new())),
+                ("extra".to_owned(), value),
+            ])),
+            Value::String(text) => literal(text),
+            Value::Byte(value) => literal((value != 0).to_string()),
+            Value::Int(value) => literal(value.to_string()),
+            Value::Long(value) => literal(value.to_string()),
+            Value::Double(value) => literal(value.to_string()),
+            // `to_nbt` produces nothing else.
+            value => value,
+        })
+        .collect()
+}
+
+/// A component that shows `text` and nothing else.
+fn literal(text: String) -> Value {
+    Value::Compound(HashMap::from([("text".to_owned(), Value::String(text))]))
+}
+
+/// Whether NBT writes `text` as ordinary UTF-8. It has encodings of its own for NUL and for everything
+/// that takes four bytes, such as emoji.
+fn is_plain(text: &str) -> bool {
+    text.bytes().all(|byte| byte != 0 && byte < 0xF0)
+}
+
 /// A chat component, held as the JSON the rest of the world speaks.
 ///
 /// On the wire it is NBT (from 1.20.3 on), in one of two shapes: a bare `TAG_String` for a literal
-/// piece of text, and a compound for anything with formatting. A value that does not start with `{`
-/// is written as the former and read back as itself; everything else round trips through JSON.
+/// piece of text, and a compound for anything with formatting. A value that is not a JSON object is
+/// written as the former and read back as itself; everything else round trips through JSON.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TextComponent(pub ByteString);
 
@@ -116,12 +198,8 @@ impl Property for TextComponent {
         version: ProtocolVersion,
         field: &'static str,
     ) -> WireResult<()> {
-        if self.0.starts_with('{') {
-            let value: Value = serde_json::from_str(&self.0).map_err(|err| WireError::Nbt {
-                field,
-                message: err.to_string(),
-            })?;
-            return Nbt(value).encode(w, version, field);
+        if let Some(component) = parse_component(&self.0) {
+            return Nbt(Value::Compound(to_nbt_compound(component))).encode(w, version, field);
         }
 
         let bytes = self.0.as_bytes();
@@ -131,6 +209,9 @@ impl Property for TextComponent {
                 limit: TAG_STRING_LIMIT,
                 actual: bytes.len(),
             });
+        }
+        if !is_plain(&self.0) {
+            return Nbt(literal(self.0.to_string())).encode(w, version, field);
         }
         w.u8(TAG_STRING);
         // Bounded by the check above, so the cast is lossless.
@@ -185,6 +266,95 @@ mod tests {
         let expected: serde_json::Value = serde_json::from_str(&component.0).expect("is JSON");
         let actual: serde_json::Value = serde_json::from_str(&decoded.0).expect("is JSON");
         assert_eq!(actual, expected);
+    }
+
+    /// Encodes a component the way a disconnect does, and hands back the NBT the client reads.
+    fn encoded(json: &str) -> Value {
+        let mut buf = BytesMut::new();
+        TextComponent::text(json)
+            .encode(
+                &mut Writer::new(&mut buf),
+                ProtocolVersion::UNKNOWN,
+                "reason",
+            )
+            .expect("encodes");
+        let mut r = Reader::new(buf.freeze());
+        let Nbt(value) = Nbt::decode(&mut r, ProtocolVersion::UNKNOWN, "reason").expect("decodes");
+        r.finish("Test").expect("consumes the whole payload");
+        value
+    }
+
+    /// The field `key` of a compound.
+    fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+        let Value::Compound(fields) = value else {
+            panic!("{value:?} is not a compound");
+        };
+        fields.get(key).expect("the field exists")
+    }
+
+    #[test]
+    fn booleans_and_numbers_keep_their_meaning() {
+        let value = encoded(
+            r#"{"text":"Hi","bold":true,"italic":false,"color":null,"n":7,"big":5000000000,"f":0.5}"#,
+        );
+        assert_eq!(field(&value, "bold"), &Value::Byte(1));
+        assert_eq!(field(&value, "italic"), &Value::Byte(0));
+        assert_eq!(field(&value, "n"), &Value::Int(7));
+        assert_eq!(field(&value, "big"), &Value::Long(5_000_000_000));
+        assert_eq!(field(&value, "f"), &Value::Double(0.5));
+        let Value::Compound(fields) = &value else {
+            unreachable!("checked above");
+        };
+        assert!(!fields.contains_key("color"), "NBT has no null");
+    }
+
+    #[test]
+    fn a_mixed_list_becomes_a_list_of_components() {
+        let value = encoded(r#"{"text":"","extra":["a",{"text":"b","bold":true},3,true,["c"]]}"#);
+        let Value::List(extra) = field(&value, "extra") else {
+            panic!("extra is a list");
+        };
+        assert_eq!(field(&extra[0], "text"), &Value::String("a".to_owned()));
+        assert_eq!(field(&extra[1], "bold"), &Value::Byte(1));
+        assert_eq!(field(&extra[2], "text"), &Value::String("3".to_owned()));
+        assert_eq!(field(&extra[3], "text"), &Value::String("true".to_owned()));
+        assert_eq!(
+            field(&extra[4], "extra"),
+            &Value::List(vec![Value::String("c".to_owned())])
+        );
+    }
+
+    #[test]
+    fn a_list_of_mixed_numbers_stays_numeric() {
+        let value = encoded(r#"{"text":"","shadow_color":[1,0.5,0,1]}"#);
+        assert_eq!(
+            field(&value, "shadow_color"),
+            &Value::List([1.0, 0.5, 0.0, 1.0].map(Value::Double).to_vec()),
+        );
+    }
+
+    #[test]
+    fn an_emoji_is_written_the_way_java_reads_it() {
+        let component = TextComponent::text("hi \u{1F600}");
+        let mut buf = BytesMut::new();
+        component
+            .encode(
+                &mut Writer::new(&mut buf),
+                ProtocolVersion::UNKNOWN,
+                "reason",
+            )
+            .expect("encodes");
+        // Two surrogates of three bytes each, instead of the four bytes of UTF-8.
+        assert_eq!(
+            &buf[..],
+            b"\x0A\x08\x00\x04text\x00\x09hi \xED\xA0\xBD\xED\xB8\x80\x00",
+        );
+    }
+
+    #[test]
+    fn broken_json_is_shown_as_it_is() {
+        let component = TextComponent::text(r#"{"text":"unfinished"#);
+        assert_eq!(round_trip(&component), component);
     }
 
     #[test]

@@ -439,7 +439,7 @@ pub(crate) async fn on_login_login_start(
             .await;
         return conn.with(|c| {
             c.state.step = Step::Completed;
-            c.send(login::ServerDisconnectPacket { reason })?;
+            c.send(login::ServerDisconnectPacket::text(reason))?;
             c.close();
             Ok(())
         });

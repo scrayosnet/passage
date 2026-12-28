@@ -12,6 +12,7 @@ mod profile;
 mod version;
 
 pub use common::*;
+pub(crate) use component::parse_component;
 pub use component::*;
 pub use phase::*;
 pub use profile::*;

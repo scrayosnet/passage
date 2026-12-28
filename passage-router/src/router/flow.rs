@@ -18,8 +18,8 @@ use crate::router::state::State;
 use futures::{SinkExt, StreamExt};
 use passage_adapters::authentication::Profile;
 use passage_adapters::{
-    DisabledAuthenticationAdapter, FixedDiscoveryAdapter, FixedLocalizationAdapter,
-    FixedStatusAdapter, Target,
+    DisabledAuthenticationAdapter, FixedAuthenticationAdapter, FixedDiscoveryAdapter,
+    FixedLocalizationAdapter, FixedStatusAdapter, Target,
 };
 use passage_core::client::{Client, Connected};
 use passage_core::codec::{Aes128Cfb8, Frame, FrameCodec};
@@ -29,6 +29,7 @@ use passage_core::packet::{configuration, handshake, login, status};
 use passage_core::wire::{Bytes, BytesMut, Options as WireOptions, Reader, Writer};
 use passage_core::{Packet, ProtocolVersion, versions};
 use regex::Regex;
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -70,6 +71,15 @@ fn routes_with(
     status_adapter: DynStatusAdapter,
     authentication_adapter: DynAuthenticationAdapter,
 ) -> Arc<[Arc<DynRoute>]> {
+    routes_with_messages(status_adapter, authentication_adapter, Default::default())
+}
+
+/// The same, with the messages its localization knows.
+fn routes_with_messages(
+    status_adapter: DynStatusAdapter,
+    authentication_adapter: DynAuthenticationAdapter,
+    messages: HashMap<String, HashMap<String, String>>,
+) -> Arc<[Arc<DynRoute>]> {
     let target = Target {
         identifier: "backend-1".to_owned(),
         address: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 25_566)),
@@ -85,7 +95,7 @@ fn routes_with(
         authentication: authentication_adapter,
         localization: DynLocalizationAdapter::Fixed(FixedLocalizationAdapter::new(
             "en_GB".to_owned(),
-            Default::default(),
+            messages,
             true,
         )),
     };
@@ -623,6 +633,65 @@ async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
     served.abort();
 }
 
+/// Opens a login of `version` and stops at the encryption request.
+async fn login(
+    routes: Arc<[Arc<DynRoute>]>,
+    version: ProtocolVersion,
+) -> (
+    TestClient,
+    JoinHandle<Option<&'static str>>,
+    login::ServerEncryptionRequestPacket,
+) {
+    let (mut client, served) = serve_routes(routes, None);
+    client.version = version;
+    client
+        .send(handshake::ClientIntentionPacket {
+            protocol_version: version,
+            server_address: HOST.into(),
+            server_port: 25_565,
+            next_state: Intent::Login,
+        })
+        .await;
+    client
+        .send(login::ClientLoginStartPacket {
+            name: "Hydrofin".into(),
+            uuid: Uuid::from_u128(7),
+        })
+        .await;
+    let request = client.expect().await;
+    (client, served, request)
+}
+
+#[tokio::test]
+async fn a_formatted_message_reaches_a_client_that_is_still_logging_in() {
+    const MESSAGE: &str = r#"{"text":"Not today","bold":true}"#;
+    for version in [versions::V1_20_5, versions::V26_3, versions::V26_4] {
+        let status =
+            DynStatusAdapter::Fixed(FixedStatusAdapter::new(None, version, version, version));
+        let authentication = DynAuthenticationAdapter::Fixed(FixedAuthenticationAdapter::new(None));
+        let messages = [("no_profile".to_owned(), MESSAGE.to_owned())].into();
+        let routes =
+            routes_with_messages(status, authentication, [("en".to_owned(), messages)].into());
+
+        let (mut client, served, request) = login(routes, version).await;
+        if version.at_least(versions::V26_4) {
+            let exchange = client.key_exchange(&request, "Hydrofin");
+            client
+                .send(login::ClientEncryptionResponsePacket::KeyExchange {
+                    public_key: exchange.public_key.into(),
+                    signature: exchange.signature,
+                })
+                .await;
+        } else {
+            client.answer_encryption(&request, "Hydrofin").await;
+        }
+        let disconnect = client.expect::<login::ServerDisconnectPacket>().await;
+        assert_eq!(disconnect.reason, MESSAGE);
+        client.expect_eof().await;
+        assert_eq!(served.await.expect("no panic"), None, "a clean ending");
+    }
+}
+
 /// Opens a login and stops at the point the server asks for the auth cookie.
 async fn awaiting_the_auth_cookie() -> (TestClient, JoinHandle<Option<&'static str>>) {
     let (mut client, served) = serve_with(Some(SECRET));
@@ -868,7 +937,10 @@ async fn a_client_older_than_the_transfer_packet_is_told_which_version_to_instal
     // The route's message table is empty, so the localization adapter hands back the key -- which
     // is still the assertion that matters: the client is told *this*, rather than dropped or sent
     // something meant for another situation.
-    assert_eq!(disconnect.reason, "disconnect_unsupported");
+    assert_eq!(
+        disconnect,
+        login::ServerDisconnectPacket::text("disconnect_unsupported"),
+    );
 
     client.expect_eof().await;
     assert_eq!(served.await.expect("no panic"), None, "a clean ending");
