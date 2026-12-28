@@ -233,7 +233,9 @@ fn packets_are_counted_and_exported_with_the_version() {
             .recv_timeout(PATIENCE)
             .expect("metrics are exported");
         if export.contains("packet_size") && export.contains("packet_bytes") {
-            assert!(export.contains("encoded") && export.contains("decoded"));
+            // Both metrics count both directions.
+            assert!(export.matches("encoded").count() >= 2, "{export}");
+            assert!(export.matches("decoded").count() >= 2, "{export}");
             assert!(export.contains(passage_router::VERSION));
             return;
         }
