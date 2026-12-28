@@ -1,11 +1,12 @@
 use crate::DnsError;
-use hickory_resolver::Resolver;
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
 use hickory_resolver::net::NetError;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::op::Query;
 use hickory_resolver::proto::rr::RData::SRV;
 use hickory_resolver::proto::rr::{Name, RData, RecordType as DnsType};
 use hickory_resolver::system_conf::read_system_conf;
+use hickory_resolver::{Hosts, Resolver};
 use passage_adapters::discovery::DiscoveryAdapter;
 use passage_adapters::{Client, Target, metrics};
 use std::collections::HashMap;
@@ -39,6 +40,8 @@ struct SearchResolver {
     resolver: Resolver<TokioRuntimeProvider>,
     /// The domains that are appended to a name that is not fully qualified, in this order.
     search: Vec<Name>,
+    /// The hosts file. The resolver reads it too, but only for the name it is asked for.
+    hosts: Hosts,
 }
 
 impl SearchResolver {
@@ -59,7 +62,11 @@ impl SearchResolver {
         let resolver = Resolver::builder_with_config(config, TokioRuntimeProvider::default())
             .with_options(options)
             .build()?;
-        Ok(Self { resolver, search })
+        Ok(Self {
+            resolver,
+            search,
+            hosts: Hosts::from_system().unwrap_or_default(),
+        })
     }
 
     /// The fully qualified names that `name` may stand for, in the order they are tried.
@@ -83,21 +90,29 @@ impl SearchResolver {
     }
 
     /// The records of the `types` that the first name with any has. None at all is an empty list and
-    /// not an error, so that targets go away with their records, but only if no lookup failed.
+    /// not an error, so that targets go away with their records.
     ///
-    /// After a failure, the other search domains are skipped, because one with a wildcard would answer
-    /// in place of the name that failed. The name as it is written still counts, so that a search
-    /// domain that never works does not hide it.
+    /// A failure ends the search, because a later name may belong to somebody else, such as a wildcard
+    /// in a search domain or a public domain. The name as it is written wins if the hosts file has it.
     async fn lookup(&self, name: &str, types: &[DnsType]) -> Result<Vec<RData>, DnsError> {
         let failed = |cause| DnsError::LookupFailed { cause };
-        let mut absolute = Name::from_utf8(name).map_err(|err| failed(err.into()))?;
-        absolute.set_fqdn(true);
-        let mut failure = None;
+        let written = Name::from_utf8(name).map_err(|err| failed(err.into()))?;
+        let known: Vec<RData> = types
+            .iter()
+            .filter_map(|kind| {
+                let query = Query::query(written.clone(), *kind);
+                self.hosts.lookup_static_host(&query)
+            })
+            .flat_map(|lookup| lookup.answers().to_vec())
+            .map(|record| record.data)
+            .collect();
+        if !known.is_empty() {
+            return Ok(known);
+        }
+
         for name in self.candidates(name).map_err(failed)? {
-            if failure.is_some() && name != absolute {
-                continue;
-            }
             let mut records = Vec::new();
+            let mut failure = None;
             for kind in types {
                 match self.resolver.lookup(name.clone(), *kind).await {
                     Ok(lookup) => {
@@ -111,8 +126,11 @@ impl SearchResolver {
             if !records.is_empty() {
                 return Ok(records);
             }
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
         }
-        failure.map_or(Ok(Vec::new()), Err)
+        Ok(Vec::new())
     }
 
     /// Resolves `name` to its addresses. IPv4 comes first, because every player can reach it.
@@ -518,6 +536,15 @@ mod tests {
     async fn searching_resolver(
         answer: impl Fn(&str, u16) -> (u8, Vec<Vec<u8>>) + Send + 'static,
     ) -> SearchResolver {
+        searching_resolver_of("corp.example.", ResolverOpts::default(), answer).await
+    }
+
+    /// The same, for a host with the search domain `search` and the `options`.
+    async fn searching_resolver_of(
+        search: &str,
+        options: ResolverOpts,
+        answer: impl Fn(&str, u16) -> (u8, Vec<Vec<u8>>) + Send + 'static,
+    ) -> SearchResolver {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("binds");
@@ -554,8 +581,8 @@ mod tests {
         let mut server = NameServerConfig::udp(IpAddr::V4(Ipv4Addr::LOCALHOST));
         server.connections = vec![connection];
         let mut config = ResolverConfig::from_name_servers(vec![server]);
-        config.set_domain("corp.example.".parse().expect("a name"));
-        SearchResolver::new(config, ResolverOpts::default()).expect("a resolver")
+        config.set_domain(search.parse().expect("a name"));
+        SearchResolver::new(config, options).expect("a resolver")
     }
 
     /// The identifiers an adapter knows before and after its name server starts to fail.
@@ -617,16 +644,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_domain_that_fails_does_not_hide_the_name_itself() {
-        // A name without dots is looked up in the search domains first.
+    async fn a_trailing_dot_skips_a_search_domain_that_fails() {
         let resolver = searching_resolver(|name, kind| match (name, kind) {
             ("lobby", TYPE_A) => (NO_ERROR, vec![vec![203, 0, 113, 10]]),
             ("lobby", _) => (NO_ERROR, vec![]),
             _ => (SERVER_FAILURE, vec![]),
         })
         .await;
-        let ips = resolver.lookup_ips("lobby").await.expect("resolves");
+        let ips = resolver.lookup_ips("lobby.").await.expect("resolves");
         assert_eq!(ips, [IpAddr::from([203, 0, 113, 10])]);
+        let failed = resolver.lookup_ips("lobby").await;
+        assert!(failed.is_err(), "{failed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_public_domain_does_not_replace_targets_while_a_search_domain_fails() {
+        // In Kubernetes, `lobby.dev` is the service `lobby` of the namespace `dev` first of all, but
+        // `.dev` is a public top-level domain as well.
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = Arc::clone(&failing);
+        let mut options = ResolverOpts::default();
+        options.ndots = 5;
+        let resolver = searching_resolver_of("svc.cluster.local.", options, move |name, kind| {
+            let failing = state.load(std::sync::atomic::Ordering::SeqCst);
+            match (name, kind) {
+                ("lobby.dev.svc.cluster.local", _) if failing => (SERVER_FAILURE, vec![]),
+                ("lobby.dev.svc.cluster.local", TYPE_A) => (NO_ERROR, vec![vec![10, 96, 0, 10]]),
+                ("lobby.dev", TYPE_A) => (NO_ERROR, vec![vec![198, 51, 100, 66]]),
+                _ => (NO_ERROR, vec![]),
+            }
+        })
+        .await;
+        let record_type = RecordType::A { port: 25_565 };
+        let adapter =
+            DnsDiscoveryAdapter::with_resolver(resolver, "lobby.dev".to_owned(), 1, record_type)
+                .expect("an adapter");
+        let known = async || {
+            let targets = adapter.discover(&Client::default()).await;
+            let targets = targets.expect("the adapter does not fail").into_iter();
+            targets
+                .map(|target| target.address.to_string())
+                .collect::<Vec<_>>()
+        };
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(known().await, ["10.96.0.10:25565"]);
+        failing.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(
+            known().await,
+            ["10.96.0.10:25565"],
+            "a failure keeps the last known targets"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_hosts_file_wins_over_a_search_domain() {
+        let mut resolver = searching_resolver(|name, kind| match (name, kind) {
+            ("lobby.corp.example", TYPE_A) => (NO_ERROR, vec![vec![198, 51, 100, 66]]),
+            _ => (NO_SUCH_NAME, vec![]),
+        })
+        .await;
+        resolver
+            .hosts
+            .read_hosts_conf(&b"10.0.0.5 lobby\n"[..])
+            .expect("a hosts file");
+        let ips = resolver.lookup_ips("lobby").await.expect("resolves");
+        assert_eq!(ips, [IpAddr::from([10, 0, 0, 5])]);
     }
 
     #[tokio::test]
