@@ -55,14 +55,38 @@ impl Property for Nbt {
     }
 }
 
-/// Parses `text` as the JSON object of a formatted component, or returns `None` if it is literal text.
+/// Parses `text` as the JSON of a formatted component, or returns `None` if it is literal text.
 ///
 /// Broken JSON counts as literal text: a message that is shown raw still tells the player more than
 /// a connection that ends without one.
 pub(crate) fn parse_component(text: &str) -> Option<Map<String, Json>> {
-    text.starts_with('{')
+    text.trim_start()
+        .starts_with(['{', '['])
         .then(|| serde_json::from_str(text).ok())
         .flatten()
+        .and_then(to_object)
+}
+
+/// Turns a component into its object form. The first component of a list is the parent of the others,
+/// which is how the client reads it.
+fn to_object(json: Json) -> Option<Map<String, Json>> {
+    match json {
+        Json::Object(fields) => Some(fields),
+        Json::String(text) => Some(Map::from_iter([("text".to_owned(), text.into())])),
+        Json::Array(components) => {
+            let mut components = components.into_iter();
+            let mut parent = to_object(components.next()?)?;
+            let children = components
+                .map(|child| to_object(child).map(Json::Object))
+                .collect::<Option<Vec<_>>>()?;
+            if !children.is_empty() {
+                let extra = parent.entry("extra").or_insert_with(|| Json::Array(vec![]));
+                extra.as_array_mut()?.extend(children);
+            }
+            Some(parent)
+        }
+        _ => None,
+    }
 }
 
 /// Converts JSON to the NBT the client reads a component from. `null` has no counterpart in NBT, so
@@ -203,11 +227,15 @@ impl Property for TextComponent {
         }
 
         let bytes = self.0.as_bytes();
-        if bytes.len() > TAG_STRING_LIMIT {
+        // What takes four bytes takes six in NBT, and NUL takes two.
+        let wide = bytes.iter().filter(|byte| **byte >= 0xF0).count();
+        let nul = bytes.iter().filter(|byte| **byte == 0).count();
+        let length = bytes.len() + 2 * wide + nul;
+        if length > TAG_STRING_LIMIT {
             return Err(WireError::LengthLimit {
                 field,
                 limit: TAG_STRING_LIMIT,
-                actual: bytes.len(),
+                actual: length,
             });
         }
         if !is_plain(&self.0) {
@@ -352,9 +380,43 @@ mod tests {
     }
 
     #[test]
-    fn broken_json_is_shown_as_it_is() {
-        let component = TextComponent::text(r#"{"text":"unfinished"#);
-        assert_eq!(round_trip(&component), component);
+    fn text_that_grows_beyond_the_limit_is_refused() {
+        // 64000 bytes of UTF-8, but 96000 in NBT.
+        let mut buf = BytesMut::new();
+        let mut w = Writer::new(&mut buf);
+        TextComponent::text("\u{1F600}".repeat(16_000))
+            .encode(&mut w, ProtocolVersion::UNKNOWN, "reason")
+            .expect_err("is too long");
+    }
+
+    #[test]
+    fn a_list_of_components_belongs_to_its_first() {
+        let value = encoded("\n[{\"text\":\"a\",\"bold\":true},\"b\",[\"c\",\"d\"]]");
+        assert_eq!(field(&value, "text"), &Value::String("a".to_owned()));
+        assert_eq!(field(&value, "bold"), &Value::Byte(1));
+        let Value::List(extra) = field(&value, "extra") else {
+            panic!("extra is a list");
+        };
+        assert_eq!(extra[0], literal("b".to_owned()));
+        assert_eq!(field(&extra[1], "text"), &Value::String("c".to_owned()));
+        assert_eq!(
+            field(&extra[1], "extra"),
+            &Value::List(vec![literal("d".to_owned())])
+        );
+    }
+
+    #[test]
+    fn what_is_no_component_is_shown_as_it_is() {
+        for text in [
+            r#"{"text":"unfinished"#,
+            "[Server] full",
+            "[]",
+            "[1]",
+            " hi",
+        ] {
+            let component = TextComponent::text(text);
+            assert_eq!(round_trip(&component), component);
+        }
     }
 
     #[test]
