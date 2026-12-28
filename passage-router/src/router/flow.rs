@@ -635,6 +635,7 @@ async fn an_auth_cookie_of_a_service_counts_for_one_hostname() {
     for (host, expected) in [(HOST, "Hydrofin"), ("staff.justchunks.net", "Impostor")] {
         let issued = service.of(&passage_adapters::Client {
             server_address: host.into(),
+            protocol_version: versions::V26_4,
             server_port: 25_565,
             ..Default::default()
         });
@@ -742,6 +743,7 @@ async fn transfer_with_an_auth_cookie(
     if scope.is_some() {
         let here = route_scope.of(&passage_adapters::Client {
             server_address: HOST.into(),
+            protocol_version: version,
             server_port: 25_565,
             ..Default::default()
         });

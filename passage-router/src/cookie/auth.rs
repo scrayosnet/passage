@@ -54,8 +54,9 @@ pub enum AuthScope {
     /// The authentication gives everyone the same answer, wherever they connect to.
     Shared(String),
 
-    /// The service at this address decides, and is told the address and the query that the client
-    /// connects with. An answer only counts for those, even if others lead to the same route.
+    /// The service at this address decides, and is told the address, the query and the protocol
+    /// version that the client connects with. An answer only counts for those, even if others lead
+    /// to the same route.
     PerAddress(String),
 }
 
@@ -67,6 +68,7 @@ impl AuthScope {
             Self::Shared(scope) => scope.clone(),
             Self::PerAddress(service) => {
                 let (host, port) = (&client.server_address, client.server_port);
+                let version = client.protocol_version.get();
                 // The client sets these two itself, and they change from one connection to the next.
                 let query = client.server_address_query.split('&');
                 let query = query
@@ -74,7 +76,7 @@ impl AuthScope {
                 let query = query.collect::<Vec<_>>().join("&");
                 // The client chooses the host, so the hash has to be long enough that nobody finds
                 // two with the same one. A host has no `?`, which keeps it apart from the query.
-                let hash = Sha256::digest(format!("{service}\n{port}\n{host}?{query}"));
+                let hash = Sha256::digest(format!("{service}\n{version}\n{port}\n{host}?{query}"));
                 let hash = hash.iter().take(16).map(|byte| format!("{byte:02x}"));
                 format!("grpc:{}", hash.collect::<String>())
             }
@@ -142,6 +144,20 @@ mod tests {
         let staff = scope("v6nnwdugxkwum.staff.example.net", "");
         assert_ne!(player, staff);
         assert_eq!(player.len(), "grpc:".len() + 2 * 16);
+    }
+
+    #[test]
+    fn the_scope_of_a_service_covers_the_protocol_version() {
+        let scope = |version| {
+            AuthScope::PerAddress("http://auth:50051".to_owned()).of(&Client {
+                protocol_version: version,
+                ..Default::default()
+            })
+        };
+        assert_ne!(
+            scope(passage_core::versions::V26_3),
+            scope(passage_core::versions::V26_4),
+        );
     }
 
     #[test]
