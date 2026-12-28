@@ -84,10 +84,19 @@ impl SearchResolver {
 
     /// The records of the `types` that the first name with any has. None at all is an empty list and
     /// not an error, so that targets go away with their records, but only if no lookup failed.
+    ///
+    /// After a failure, the other search domains are skipped, because one with a wildcard would answer
+    /// in place of the name that failed. The name as it is written still counts, so that a search
+    /// domain that never works does not hide it.
     async fn lookup(&self, name: &str, types: &[DnsType]) -> Result<Vec<RData>, DnsError> {
         let failed = |cause| DnsError::LookupFailed { cause };
+        let mut absolute = Name::from_utf8(name).map_err(|err| failed(err.into()))?;
+        absolute.set_fqdn(true);
         let mut failure = None;
         for name in self.candidates(name).map_err(failed)? {
+            if failure.is_some() && name != absolute {
+                continue;
+            }
             let mut records = Vec::new();
             for kind in types {
                 match self.resolver.lookup(name.clone(), *kind).await {
@@ -591,6 +600,33 @@ mod tests {
         .await;
         assert_eq!(before, ["lobby.example.net:25565"]);
         assert_eq!(after, before, "a failure keeps the last known targets");
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_in_a_search_domain_does_not_replace_targets_during_a_failure() {
+        let resolver = searching_resolver(|name, kind| match (name, kind) {
+            ("lobby.example.net", _) => (SERVER_FAILURE, vec![]),
+            (name, TYPE_A) if name.ends_with(".corp.example") => {
+                (NO_ERROR, vec![vec![198, 51, 100, 66]])
+            }
+            _ => (NO_SUCH_NAME, vec![]),
+        })
+        .await;
+        let targets = DnsDiscoveryAdapter::query_a(&resolver, "lobby.example.net", 25_565).await;
+        assert!(targets.is_err(), "{targets:?}");
+    }
+
+    #[tokio::test]
+    async fn a_search_domain_that_fails_does_not_hide_the_name_itself() {
+        // A name without dots is looked up in the search domains first.
+        let resolver = searching_resolver(|name, kind| match (name, kind) {
+            ("lobby", TYPE_A) => (NO_ERROR, vec![vec![203, 0, 113, 10]]),
+            ("lobby", _) => (NO_ERROR, vec![]),
+            _ => (SERVER_FAILURE, vec![]),
+        })
+        .await;
+        let ips = resolver.lookup_ips("lobby").await.expect("resolves");
+        assert_eq!(ips, [IpAddr::from([203, 0, 113, 10])]);
     }
 
     #[tokio::test]
