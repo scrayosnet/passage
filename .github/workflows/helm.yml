@@ -25,9 +25,11 @@ jobs:
       run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username ${{ github.actor }} --password-stdin
 
     - name: Package Helm chart
-      run: helm package helm
+      # The image is tagged with the version of the release, without its leading "v". The chart gets
+      # the same version, so that no release replaces the chart of another.
+      run: |
+        VERSION="${GITHUB_REF_NAME#v}"
+        helm package helm --version "$VERSION" --app-version "$VERSION"
 
     - name: Push Helm chart to GHCR
-      run: |
-        CHART_VERSION=$(grep '^version:' helm/Chart.yaml | awk '{print $2}')
-        helm push passage-${CHART_VERSION}.tgz oci://ghcr.io/${{ github.repository_owner }}/helm
+      run: helm push "passage-${GITHUB_REF_NAME#v}.tgz" oci://ghcr.io/${{ github.repository_owner }}/helm
