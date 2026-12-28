@@ -22,6 +22,28 @@ pub mod localization_adapter;
 mod proto;
 pub mod status_adapter;
 
+use passage_adapters::AdapterError;
+use tonic::transport::Endpoint;
+
+/// Turns `address` into the endpoint an adapter connects to.
+///
+/// TLS is not supported. `https` is refused, because tonic would connect without encryption.
+fn endpoint<D>(adapter_type: &'static str, address: D) -> Result<Endpoint, AdapterError>
+where
+    D: TryInto<Endpoint>,
+    D::Error: Into<tonic::codegen::StdError>,
+{
+    let failed = |cause| AdapterError::FailedInitialization {
+        adapter_type,
+        cause,
+    };
+    let endpoint = address.try_into().map_err(|err| failed(err.into()))?;
+    if endpoint.uri().scheme_str() == Some("https") {
+        return Err(failed("TLS is not supported, use http:// instead".into()));
+    }
+    Ok(endpoint)
+}
+
 // reexport errors and adapters
 pub use authentication_adapter::GrpcAuthenticationAdapter;
 pub use discovery_action_adapter::GrpcDiscoveryActionAdapter;
@@ -30,3 +52,17 @@ pub use discovery_adapter::GrpcDiscoveryAdapter;
 pub use error::*;
 pub use localization_adapter::GrpcLocalizationAdapter;
 pub use status_adapter::GrpcStatusAdapter;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encrypted_address_is_refused_instead_of_connecting_in_the_clear() {
+        assert!(endpoint("test", "http://localhost:50051").is_ok());
+        for address in ["https://localhost:50051", "HTTPS://localhost:50051"] {
+            let err = endpoint("test", address).expect_err("must refuse");
+            assert!(matches!(err, AdapterError::FailedInitialization { .. }));
+        }
+    }
+}

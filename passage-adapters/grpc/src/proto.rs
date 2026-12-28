@@ -39,11 +39,7 @@ impl TryFrom<Target> for passage_adapters::Target {
                 cause: Box::new(MissingFieldError { field: "address" }),
             });
         };
-        let address = SocketAddr::from_str(&format!("{}:{}", raw_addr.hostname, raw_addr.port))
-            .map_err(|err| AdapterError::FailedParse {
-                adapter_type: "grpc",
-                cause: err.into(),
-            })?;
+        let address = raw_addr.try_into()?;
 
         Ok(Self {
             identifier: value.identifier,
@@ -168,8 +164,14 @@ impl TryFrom<Address> for SocketAddr {
     type Error = AdapterError;
 
     fn try_from(value: Address) -> Result<Self, Self::Error> {
+        // IPv6 addresses are sent without brackets, but services may use either form.
+        let hostname = value
+            .hostname
+            .strip_prefix('[')
+            .and_then(|hostname| hostname.strip_suffix(']'))
+            .unwrap_or(&value.hostname);
         Ok(Self::new(
-            IpAddr::from_str(&value.hostname).map_err(|err| AdapterError::FailedParse {
+            IpAddr::from_str(hostname).map_err(|err| AdapterError::FailedParse {
                 adapter_type: "grpc",
                 cause: err.into(),
             })?,
@@ -204,5 +206,52 @@ impl From<Player> for PlayerInfo {
             name: value.name,
             id: value.id.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(hostname: &str, port: u32) -> Result<SocketAddr, AdapterError> {
+        let target = Target {
+            identifier: "backend-1".to_owned(),
+            address: Some(Address {
+                hostname: hostname.to_owned(),
+                port,
+            }),
+            meta: vec![],
+            priority: 0,
+        };
+        passage_adapters::Target::try_from(target).map(|target| target.address)
+    }
+
+    #[test]
+    fn a_target_survives_the_round_trip_through_a_service() {
+        for address in ["203.0.113.10:25565", "[2001:db8::1]:25565"] {
+            let address: SocketAddr = address.parse().expect("an address");
+            let target = passage_adapters::Target {
+                identifier: "backend-1".to_owned(),
+                address,
+                priority: 3,
+                meta: Default::default(),
+            };
+            let returned = passage_adapters::Target::try_from(Target::from(&target))
+                .expect("the target we sent is one we accept");
+            assert_eq!(returned.address, address);
+        }
+    }
+
+    #[test]
+    fn an_ipv6_address_may_have_brackets() {
+        let expected = "[2001:db8::1]:25565".parse().expect("an address");
+        assert_eq!(parse("[2001:db8::1]", 25_565).expect("parses"), expected);
+    }
+
+    #[test]
+    fn an_invalid_address_is_refused() {
+        assert!(parse("[2001:db8::1", 25_565).is_err());
+        assert!(parse("backend.example.net", 25_565).is_err());
+        assert!(parse("203.0.113.10", 70_000).is_err());
     }
 }

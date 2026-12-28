@@ -1,3 +1,4 @@
+use crate::endpoint;
 use crate::proto::discovery_action_client::DiscoveryActionClient;
 use crate::proto::{ApplyRequest, Targets, apply_response};
 use passage_adapters::discovery_action::DiscoveryActionAdapter;
@@ -38,7 +39,7 @@ impl GrpcDiscoveryActionAdapter {
         D::Error: Into<tonic::codegen::StdError>,
     {
         Ok(Self {
-            client: DiscoveryActionClient::connect(address)
+            client: DiscoveryActionClient::connect(endpoint(ADAPTER_TYPE, address)?)
                 .await
                 .map_err(|err| AdapterError::FailedInitialization {
                     adapter_type: ADAPTER_TYPE,
