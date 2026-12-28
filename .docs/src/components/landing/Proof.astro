@@ -10,41 +10,186 @@ const versions = [
 	{ name: '26.3', protocol: 777 },
 	{ name: '26.4', protocol: 778 },
 ];
+
+// How many of the 1,000 players of benches/logins.rs were transferred in each slice of 5 ms.
+// The slowest of three runs on an Apple M4.
+const SLICE = 5;
+const crowd = [
+	0, 0, 0, 2, 2, 107, 148, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 63, 62, 2, 0, 0, 0, 0, 84, 46, 0,
+	0, 0, 0, 86, 44, 0, 0, 0, 0, 62, 69, 0, 0, 0, 0, 53, 76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66,
+];
+/** Players next to each other within a slice, and the size of the plot in players. */
+const ACROSS = 4;
+const WIDTH = 60 * ACROSS;
+const HEIGHT = 40;
+const players = crowd
+	.flatMap((count, slice) => Array.from({ length: count }, (_, i) => `M${slice * ACROSS + (i % ACROSS)} ${HEIGHT - 1 - Math.floor(i / ACROSS)}h.8v.8h-.8z`))
+	.join('');
+
+const figures = [
+	{ value: '8,000', label: 'logins per second on a laptop with ten cores' },
+	{ value: '1,600', label: 'logins per second with a single thread' },
+	{ value: '23 MB', label: 'of memory at the peak' },
+];
 ---
 
-<ol class="not-content" aria-label="Tested versions of Minecraft">
-	{versions.map(({ name, protocol }) => (
+<div class="proof not-content">
+	<div class="load">
+		<div>
+			<h3>1,000 players join at the same moment</h3>
+			<p>Every square is a player who has been sent to a server. The last one is on the way after 0.3 seconds, and not a single login fails.</p>
+		</div>
+		<svg viewBox={`0 0 ${WIDTH} ${HEIGHT + 9}`} role="img" aria-label="Chart: all 1,000 players are transferred between 15 and 290 milliseconds after they joined">
+			<path class="players" d={players} />
+			{[0, 100, 200, 300].map((time) => (
+				<g transform={`translate(${(time / SLICE) * ACROSS} ${HEIGHT})`}>
+					<path class="tick" d="M0 .6v2" />
+					<text y="8" text-anchor={time === 0 ? 'start' : time === 300 ? 'end' : 'middle'}>{time === 0 ? 'Join' : `${time} ms`}</text>
+				</g>
+			))}
+			<path class="tick" d={`M0 ${HEIGHT + 0.6}H${WIDTH}`} />
+		</svg>
+		<dl>
+			{figures.map(({ value, label }) => (
+				<div>
+					<dt>{label}</dt>
+					<dd>{value}</dd>
+				</div>
+			))}
+		</dl>
+	</div>
+
+	<div class="game">
+		<div>
+			<h3>The real game, every night</h3>
+			<p>The official Minecraft client starts, connects and has to show up at the server it was sent to. It does so once for every version that changed the login.</p>
+		</div>
+		<ol aria-label="Tested versions of Minecraft">
+			{versions.map(({ name, protocol }) => (
+				<li>
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5" /></svg>
+					<strong>{name}</strong>
+					<span>Protocol {protocol}</span>
+				</li>
+			))}
+		</ol>
+	</div>
+
+	<ul>
 		<li>
-			<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5" /></svg>
-			<strong>{name}</strong>
-			<span>Protocol {protocol}</span>
+			<h3>Over 300 tests for every change</h3>
+			<p>They replay whole logins in all 13 protocol versions, on three versions of Rust.</p>
 		</li>
-	))}
-</ol>
+		<li>
+			<h3>Hostile connections included</h3>
+			<p>Forged lengths, oversized packets and clients that go silent only end their own connection.</p>
+		</li>
+		<li>
+			<h3>A real Kubernetes cluster</h3>
+			<p>The Agones adapter has to find and allocate game servers in a cluster that is started for the test.</p>
+		</li>
+	</ul>
+</div>
 
 <style>
-	ol {
+	.proof {
 		display: grid;
-		grid-template-columns: repeat(4, 1fr);
+		gap: 1.25rem;
+	}
+	h3 {
+		margin: 0;
+		font-size: 1.5rem;
+		font-weight: 700;
+		line-height: 1.15;
+		color: var(--sl-color-white);
+	}
+	p {
+		margin: 0.625rem 0 0;
+		max-width: 52ch;
+		line-height: 1.6;
+		color: var(--sl-color-gray-2);
+	}
+	.load,
+	.game {
+		border-radius: 1.75rem;
+		background: var(--landing-raised);
+	}
+
+	.load {
+		display: grid;
+		gap: clamp(1.5rem, 4vw, 2.5rem);
+		padding: clamp(1.5rem, 4vw, 3rem);
+	}
+	.load > svg {
+		width: 100%;
+		overflow: visible;
+	}
+	.players {
+		fill: #ff7a3d;
+	}
+	.tick {
+		fill: none;
+		stroke: var(--sl-color-gray-4);
+		stroke-width: 1px;
+		vector-effect: non-scaling-stroke;
+	}
+	.load text {
+		font-size: 3.2px;
+		fill: var(--sl-color-gray-2);
+	}
+	dl {
+		display: grid;
+		gap: 1.25rem 2.5rem;
+		margin: 0;
+	}
+	dl div {
+		display: flex;
+		flex-direction: column-reverse;
+	}
+	dt {
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	dd {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: clamp(2rem, 1.5rem + 1.5vw, 2.75rem);
+		font-weight: 700;
+		letter-spacing: -0.025em;
+		line-height: 1.15;
+		color: var(--sl-color-white);
+	}
+
+	.game {
+		overflow: clip;
+	}
+	.game > div {
+		padding: clamp(1.5rem, 4vw, 3rem);
+		padding-bottom: clamp(1.5rem, 3vw, 2.25rem);
+	}
+	ol,
+	ul {
+		display: grid;
 		margin: 0;
 		padding: 0;
 		list-style: none;
-		border-radius: 1.75rem;
-		background: var(--landing-raised);
-		overflow: clip;
 	}
-	li {
+	ol {
+		grid-template-columns: repeat(4, 1fr);
+		border-top: 1px solid var(--sl-color-gray-5);
+	}
+	ol li {
 		display: grid;
 		grid-template-columns: auto 1fr;
 		column-gap: 0.75rem;
 		align-items: center;
-		padding: 1.5rem 1.75rem;
+		padding: 1.25rem 1.75rem;
 		/* Lines between the cells only: the outer ones are clipped. */
 		margin: 0 -1px -1px 0;
 		border: solid var(--sl-color-gray-5);
 		border-width: 0 1px 1px 0;
 	}
-	svg {
+	ol svg {
 		width: 1.25rem;
 		fill: none;
 		stroke: #43b787;
@@ -54,27 +199,46 @@ const versions = [
 	}
 	strong {
 		font-family: var(--font-display);
-		font-size: 1.5rem;
+		font-size: 1.375rem;
 		font-weight: 700;
 		letter-spacing: -0.015em;
 		line-height: 1.2;
 		color: var(--sl-color-white);
 	}
-	span {
+	ol span {
 		grid-column: 2;
 		font-size: var(--sl-text-sm);
 		color: var(--sl-color-gray-2);
 	}
+
+	ul {
+		gap: 2rem clamp(1.5rem, 4vw, 3rem);
+		padding: clamp(1.5rem, 4vw, 3rem);
+		padding-bottom: 1.5rem;
+	}
+	ul h3 {
+		font-size: 1.1875rem;
+	}
+
 	@media (max-width: 48rem) {
 		ol {
 			grid-template-columns: 1fr 1fr;
 		}
-		li {
+		ol li {
 			padding: 1.125rem 1rem;
 			column-gap: 0.5rem;
 		}
-		strong {
-			font-size: 1.25rem;
+		.load text {
+			font-size: 8px;
+		}
+		.load > svg {
+			margin-bottom: 0.75rem;
+		}
+	}
+	@media (min-width: 48rem) {
+		dl,
+		ul {
+			grid-template-columns: repeat(3, 1fr);
 		}
 	}
 </style>

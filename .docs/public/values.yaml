@@ -1,0 +1,20 @@
+# Values to try the Helm chart of Passage with: https://passage.scrayos.net/setup/kubernetes/
+#
+#   helm install passage oci://ghcr.io/scrayosnet/helm/passage -f https://passage.scrayos.net/values.yaml
+#
+image:
+  tag: "2.0.0-rc8"
+
+config:
+  routes:
+  - hostname: ".*"
+    status:
+      type: fixed
+      name: "1.20.5+"
+      description: '{"text":"Hello from Passage","color":"gold"}'
+    discovery:
+      type: fixed_discovery
+      targets:
+      # The address of your Minecraft server, as your players reach it.
+      - identifier: "lobby-1"
+        address: "127.0.0.1:25566"

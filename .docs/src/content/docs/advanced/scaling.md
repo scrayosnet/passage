@@ -7,6 +7,16 @@ sidebar:
 
 Passage is busy only while players log in. Once they are on a server, they no longer cost anything. How much capacity you need depends on how many people join per second, not on how many are online.
 
+As a reference, the [load test](https://github.com/scrayosnet/passage/blob/main/benches/logins.rs) reaches these numbers on an Apple M4. Its players run on the same machine and are not checked at Mojang, so expect less on a rented server:
+
+| | Ten cores | One thread |
+|---|---|---|
+| Logins per second | 8,000 | 1,600 |
+| 1,000 players at the same moment | up to 0.3 s | up to 2.1 s |
+| Memory at the peak | 23 MB | 21 MB |
+
+Run it on your own hardware with `cargo bench --bench logins`.
+
 One instance is therefore enough for many networks. The better reason to run several is that nobody can join while the only one is down.
 
 ```mermaid

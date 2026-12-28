@@ -65,13 +65,13 @@ If you rely on proxy plugins or older clients, read [when a proxy is the better 
 
 <section class="landing-section">
 
-## Tested with the real game every night
+## A front door you can rely on
 
-The official Minecraft client starts, connects to Passage and has to show up at the server it was sent to. It does so once for every version that changed the login. The versions in between speak the same protocol to Passage.
+If Passage fails, nobody gets in. That is why it is tested with the real game, under load and with connections that misbehave.
 
 <Proof />
 
-You can read along: the [test runs](https://github.com/scrayosnet/passage/actions/workflows/conformance.yml) and the [test itself](https://github.com/scrayosnet/passage/blob/main/tests/client_conformance.rs) are public.
+You can check all of it: the [test runs](https://github.com/scrayosnet/passage/actions), the [test with the official client](https://github.com/scrayosnet/passage/blob/main/tests/client_conformance.rs) and the [load test](https://github.com/scrayosnet/passage/blob/main/benches/logins.rs) are public. The load test ran on an Apple M4 that also simulated the players, and without the check at Mojang.
 
 </section>
 
@@ -132,7 +132,7 @@ routes:
 
 ## Try it on your own computer
 
-One binary, one file, no database. The guide starts Passage together with a test server, so you can watch a transfer happen. Afterwards, [move your network over](/setup/migration/) step by step.
+One command starts Passage and a Minecraft server. Join `localhost` and watch the transfer happen. Afterwards, [move your network over](/setup/migration/) step by step.
 
 <LinkButton href="/setup/">Follow the guide</LinkButton>
 <LinkButton href="https://discord.gg/xZ4wbuuKZf" variant="secondary">Ask on Discord</LinkButton>
@@ -143,27 +143,31 @@ One binary, one file, no database. The guide starts Passage together with a test
 <TabItem label="Docker">
 
 ```bash
-# With the two files from the guide
-docker compose up -d
+curl -s https://passage.scrayos.net/compose.yaml \
+  | docker compose -f - up
 ```
+
+[The file](/compose.yaml) also accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA) for the test server.
+
 </TabItem>
 <TabItem label="Kubernetes">
 
 ```bash
-# With the values from the Kubernetes guide
-helm upgrade --install passage \
-  oci://ghcr.io/scrayosnet/helm/passage \
-  --namespace passage --create-namespace \
-  --values values.yaml
+helm install passage oci://ghcr.io/scrayosnet/helm/passage \
+  -f https://passage.scrayos.net/values.yaml
 ```
+
+Only starts Passage. Put the address of your own server into [the values](/values.yaml).
+
 </TabItem>
-<TabItem label="Source">
+<TabItem label="Cargo">
 
 ```bash
-git clone https://github.com/scrayosnet/passage.git
-cd passage
-cargo build --release --locked
+cargo install --locked passage \
+  --git https://github.com/scrayosnet/passage
 ```
+
+Needs Rust and [protoc](/setup/installation/), and only installs Passage.
 
 </TabItem>
 </Tabs>

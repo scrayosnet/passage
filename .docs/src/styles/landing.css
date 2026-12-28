@@ -9,9 +9,6 @@
     --cloud-top: #6d4a78;
     --cloud-left: #4d3460;
     --cloud-right: #38264b;
-    --paper-top: #ffffff;
-    --paper-left: #e9e4f5;
-    --paper-right: #b3a8cc;
 }
 :root[data-theme='light'] {
     --landing-raised: #f4f1f8;

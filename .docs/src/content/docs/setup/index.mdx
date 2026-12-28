@@ -13,6 +13,14 @@ You need [Docker](https://docs.docker.com/get-docker/) and the current version o
 
 ## Try it locally
 
+If you only want to see it work, one command is enough. It uses [this file](/compose.yaml), which contains everything from the steps below:
+
+```bash
+curl -s https://passage.scrayos.net/compose.yaml | docker compose -f - up
+```
+
+It needs Docker Compose 2.23.1 or newer. Continue with step 3 once the log contains `Done`, and remove everything again with `docker compose -p passage down -v`. To change the configuration, create the files yourself:
+
 <Steps>
 
 1. **Create two files**

@@ -281,41 +281,6 @@ export function cloud(variant: number) {
 	return voxels.render(9).layers.base;
 }
 
-/** A cookie with a bite taken out of it and the crumbs next to it. */
-export function cookie() {
-	const voxels = new Voxels();
-	const bitten = (x: number, y: number) => [[10, -5, 4.7], [5, -10, 3.9], [11, 0, 2.6]].some(([bx, by, size]) => Math.hypot(x - bx, y - by) < size);
-	for (let x = -12; x <= 12; x++) {
-		for (let y = -12; y <= 12; y++) {
-			const distance = Math.hypot(x, y);
-			if (distance > 11.6 || bitten(x, y)) continue;
-			// Baked darker towards the rim, with a slightly raised middle
-			const top = distance < 8.6 ? 3 : distance < 10.6 ? 2 : 1;
-			voxels.box([x, y, -1], [x, y, top], '#b8733a').set(x, y, top, ['#cf8b48', '#dc9d56', '#e8b06a'][top - 1]);
-		}
-	}
-	for (const [x, y, size] of [[-6, -5, 2], [-1, 0, 3], [4, 5, 2], [-6, 4, 3], [-1, -7, 2], [6, 1, 2], [0, 7, 2], [-9, -1, 1]])
-		voxels.box([x, y, 3], [x + size - 1, y + 1, 4], '#5b3326').set(x, y, 4, '#7a4a38');
-	voxels.box([10, -5, -1], [11, -4, 0], '#dc9d56').set(13, -4, -1, '#cf8b48').set(9, -8, -1, '#5b3326');
-	return voxels.render(6).layers.base;
-}
-
-/** A chat message with a sender, two lines of text and a seal that proves its origin. */
-export function message() {
-	const voxels = new Voxels();
-	for (let x = -14; x <= 14; x++)
-		for (let z = 0; z <= 14; z++)
-			if (Math.max(Math.abs(x) - 12, 0) + Math.max(Math.abs(z - 7) - 5, 0) < 3) voxels.box([x, -1, z], [x, 0, z], '--paper');
-	for (let step = 0; step < 4; step++) voxels.box([-10, -1, -1 - step], [-7 - step, 0, -1 - step], '--paper');
-	// The sender in the usual eight by eight pixels, simplified to five by five
-	voxels.box([-11, 0, 5], [-7, 1, 9], '#e9b48c').box([-11, 0, 8], [-7, 1, 9], '#5b2c83').set(-10, 1, 7, '#3b2a55').set(-8, 1, 7, '#3b2a55');
-	voxels.box([-4, 0, 9], [8, 0, 9], '#a99cc4').box([-4, 0, 6], [4, 0, 6], '#c9bfdd');
-	for (let x = -5; x <= 5; x++)
-		for (let z = -5; z <= 5; z++) if (Math.hypot(x, z) < 5.4) voxels.box([x + 11, 1, z + 2], [x + 11, 2, z + 2], Math.hypot(x, z) > 4.3 ? '#1f8a5b' : '#2fae74');
-	for (const [x, z] of [[-3, 0], [-2, -1], [-1, -2], [0, -1], [1, 0], [2, 1], [3, 2]]) voxels.box([x + 11, 2, z + 2], [x + 11, 2, z + 3], '#f3fff8');
-	return voxels.render(5.4).layers.base;
-}
-
 export interface Outfit {
 	hair: string;
 	skin: string;
