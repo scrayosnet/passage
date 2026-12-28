@@ -51,7 +51,21 @@ fn command(config: &str, variables: &[(&str, &str)]) -> Command {
 }
 
 /// Starts Passage on a free port and waits until it listens.
+///
+/// Another test may take the free port before Passage does, so it gets a few attempts.
 fn start(config: &str, variables: &[(&str, &str)]) -> (Passage, SocketAddr) {
+    let mut log = String::new();
+    for _ in 0..5 {
+        match try_start(config, variables) {
+            Ok(started) => return started,
+            Err(error) => log += &error,
+        }
+    }
+    panic!("Passage did not start:\n{log}");
+}
+
+/// Starts Passage on a port that is free right now, or returns its log if it ends instead.
+fn try_start(config: &str, variables: &[(&str, &str)]) -> Result<(Passage, SocketAddr), String> {
     let port = TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .expect("a free port");
@@ -74,10 +88,10 @@ fn start(config: &str, variables: &[(&str, &str)]) -> (Passage, SocketAddr) {
     while !log.contains("listening") {
         match lines.recv_timeout(PATIENCE) {
             Ok(line) => log = log + &line + "\n",
-            Err(_) => panic!("Passage did not start:\n{log}"),
+            Err(_) => return Err(log),
         }
     }
-    (passage, port)
+    Ok((passage, port))
 }
 
 /// Runs Passage with a configuration it has to refuse, and returns what it says.
@@ -178,6 +192,13 @@ fn an_empty_path_counts_as_unset() {
 }
 
 #[test]
+fn a_file_may_spell_fields_without_underscores() {
+    let path = config("spelling", "maxpacketlength: 0");
+    let error = refuse(&path.to_string_lossy(), &[]);
+    assert!(error.contains("max_packet_length"), "{error}");
+}
+
+#[test]
 fn intervals_of_zero_are_refused_without_a_panic() {
     for (name, yaml) in [
         ("observer", "system_observer_interval: 0"),
@@ -233,9 +254,16 @@ fn packets_are_counted_and_exported_with_the_version() {
             .recv_timeout(PATIENCE)
             .expect("metrics are exported");
         if export.contains("packet_size") && export.contains("packet_bytes") {
-            // Both metrics count both directions.
-            assert!(export.matches("encoded").count() >= 2, "{export}");
-            assert!(export.matches("decoded").count() >= 2, "{export}");
+            // Every metric starts with its name. The attributes follow with their length in front.
+            for (name, other) in [
+                ("packet_size", "packet_bytes"),
+                ("packet_bytes", "packet_size"),
+            ] {
+                let (_, metric) = export.split_once(name).expect("is exported");
+                let metric = metric.split(other).next().unwrap_or_default();
+                assert!(metric.contains("\u{7}encoded"), "{name}: {metric}");
+                assert!(metric.contains("\u{7}decoded"), "{name}: {metric}");
+            }
             assert!(export.contains(passage_router::VERSION));
             return;
         }
