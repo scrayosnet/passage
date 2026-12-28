@@ -132,15 +132,15 @@ pub struct GameServerPort {
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameServerCounter {
-    count: Option<u32>,
-    capacity: Option<u32>,
+    count: Option<i64>,
+    capacity: Option<i64>,
 }
 
 /// The state of a named list on an allocated `GameServer` (Agones `CountsAndLists` feature).
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameServerList {
-    capacity: Option<u32>,
+    capacity: Option<i64>,
     #[serde(default)]
     values: Vec<String>,
 }
@@ -233,7 +233,7 @@ mod tests {
                 "labels": { "type": "lobby" },
                 "annotations": { "example.net/map": "castle" },
             },
-            "counters": { "rooms": { "count": 3, "capacity": 5 } },
+            "counters": { "rooms": { "count": 3, "capacity": 9_000_000_000_i64 } },
             "lists": { "players": { "values": ["a", "b"] } },
         })))
         .expect("a target");

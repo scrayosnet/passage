@@ -51,7 +51,8 @@ impl Debug for AgonesDiscoveryAdapter {
 }
 
 impl AgonesDiscoveryAdapter {
-    /// Creates a new adapter using the provided Kubernetes `client`.
+    /// Creates a new adapter using the provided Kubernetes `client`. It must not retry by itself
+    /// (`default_retry` of its configuration), because that may allocate more than one server.
     pub async fn new_with_client(
         client: Client,
         config: AgonesDiscoveryAdapterConfig,
@@ -223,12 +224,21 @@ impl AgonesDiscoveryAdapter {
 }
 
 /// Whether the API server refused the request for a reason that may be gone in a moment: it has too
-/// much to do, or Agones is not reachable right now, for example because it restarts.
+/// much to do, or it cannot reach Agones right now, for example because that restarts.
 ///
-/// Other errors do not say whether a server has been allocated before the answer got lost. Another
+/// It also answers 503 if it lost the connection to Agones, so only the messages count that rule out
+/// that Agones got the request. Other errors do not say whether a server has been allocated before the answer got lost. Another
 /// attempt would allocate a second one, and nobody would ever join the first.
 fn is_transient(err: &kube::Error) -> bool {
-    matches!(err, kube::Error::Api(status) if matches!(status.code, 429 | 503))
+    let kube::Error::Api(status) = err else {
+        return false;
+    };
+    let unreachable = ["service unavailable", "dial tcp"];
+    match status.code {
+        429 => true,
+        503 => unreachable.iter().any(|text| status.message.contains(text)),
+        _ => false,
+    }
 }
 
 /// Replaces the hostname that some clusters report as the address of a server with its IP address.
@@ -284,6 +294,9 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 
+    /// The code of an answer that never arrives, because the connection ends without one.
+    const LOST: u16 = 0;
+
     /// Serves `answers`, one per request, as the Kubernetes API would, and counts the requests.
     async fn adapter(answers: Vec<(u16, Value)>) -> (AgonesDiscoveryAdapter, JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
@@ -299,7 +312,13 @@ mod tests {
                     let read = stream.read_buf(&mut request).await.expect("reads");
                     assert_ne!(read, 0, "the request is incomplete");
                 }
-                let body = body.to_string();
+                if code == LOST {
+                    continue;
+                }
+                let body = match body {
+                    Value::String(text) => text,
+                    body => body.to_string(),
+                };
                 let answer = format!(
                     "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\n\
                      content-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -356,6 +375,11 @@ mod tests {
         (code, body)
     }
 
+    /// The plain text with which the API server reports that it could not pass the request on.
+    fn unreachable(message: &str) -> (u16, Value) {
+        (503, Value::String(message.to_owned()))
+    }
+
     /// Waits until all answers are given, and returns how many requests it took.
     async fn requests(served: JoinHandle<usize>) -> usize {
         tokio::time::timeout(Duration::from_secs(5), served)
@@ -387,7 +411,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_overloaded_api_is_asked_again() {
-        let answers = vec![failure(503), failure(429), allocated("203.0.113.10")];
+        let answers = vec![
+            unreachable("service unavailable\n"),
+            failure(429),
+            allocated("203.0.113.10"),
+        ];
         let (adapter, served) = adapter(answers).await;
         let target = adapter
             .allocate(&passage_adapters::Client::default())
@@ -399,7 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_api_that_stays_overloaded_is_an_error() {
-        let (adapter, served) = adapter(vec![failure(503); 3]).await;
+        let (adapter, served) = adapter(vec![unreachable("dial tcp: connection refused"); 3]).await;
         let result = adapter.allocate(&passage_adapters::Client::default()).await;
         assert!(
             matches!(result, Err(AdapterError::FailedFetch { .. })),
@@ -411,8 +439,11 @@ mod tests {
     #[tokio::test]
     async fn other_errors_are_not_retried() {
         // A missing permission does not go away, and the rest may have allocated a server.
-        for code in [403, 500, 502, 504] {
-            let (adapter, served) = adapter(vec![failure(code), allocated("203.0.113.10")]).await;
+        let lost = (LOST, Value::Null);
+        let errors = [403, 500, 502, 503, 504].map(failure);
+        for error in errors.into_iter().chain([lost, unreachable("EOF")]) {
+            let code = error.0;
+            let (adapter, served) = adapter(vec![error, allocated("203.0.113.10")]).await;
             let result = adapter.allocate(&passage_adapters::Client::default()).await;
             assert!(result.is_err(), "{code}");
             // The second answer is still waiting for its request.
