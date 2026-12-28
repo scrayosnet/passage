@@ -1,5 +1,20 @@
-/* Mermaid ships its colors in a style element per diagram, hence the many overrides. */
+/* Mermaid takes its colors from these variables, so the diagrams follow the theme of the page. */
 pre.mermaid {
+    --mermaid-fontFamily: var(--font-body), sans-serif;
+    --mermaid-background: var(--landing-raised);
+    --mermaid-mainBkg: var(--sl-color-bg);
+    --mermaid-nodeBorder: var(--sl-color-gray-4);
+    --mermaid-nodeTextColor: var(--sl-color-white);
+    --mermaid-textColor: var(--sl-color-white);
+    --mermaid-strokeWidth: 1.25px;
+    --mermaid-lineColor: var(--sl-color-gray-3);
+    --mermaid-flowchartEdgeLabelBackground: var(--landing-raised);
+    --mermaid-flowchartEdgeLabelColor: var(--sl-color-white);
+    --mermaid-actorTextColor: var(--sl-color-white);
+    --mermaid-signalColor: var(--sl-color-gray-3);
+    --mermaid-noteBkgColor: color-mix(in srgb, var(--sl-color-accent) 18%, var(--sl-color-bg));
+    --mermaid-noteBorderColor: transparent;
+    --mermaid-noteTextColor: var(--sl-color-white);
     border-radius: 0.875rem !important;
     background: var(--landing-raised) !important;
     padding: 1.5rem !important;
@@ -8,54 +23,23 @@ pre.mermaid:not([data-processed]) {
     animation: none !important;
     color: transparent;
 }
-.mermaid :is(.node, .cluster) :is(rect, polygon, circle, path),
-.mermaid :is(rect.actor, .labelBox) {
+.mermaid :is(.node rect, rect.actor) {
     rx: 10px;
-    fill: var(--sl-color-bg) !important;
-    stroke: var(--sl-color-gray-4) !important;
-    stroke-width: 1.25px !important;
-    filter: none !important;
-}
-.mermaid .cluster rect {
-    fill: color-mix(in srgb, var(--sl-color-gray-5) 35%, transparent) !important;
-    stroke: transparent !important;
-}
-/* Passage itself stands out in every diagram. */
-.mermaid .node.passage :is(rect, polygon) {
-    fill: #ff7a3d !important;
-    stroke: transparent !important;
-}
-.mermaid .node.passage :is(.nodeLabel, .nodeLabel p, text) {
-    color: #240c02 !important;
-    fill: #240c02 !important;
-}
-.mermaid :is(.nodeLabel, .cluster-label, .cluster-label span, .edgeLabel, .messageText, .loopText, .labelText, .noteText, .noteText > tspan, text.actor),
-.mermaid :is(text.actor, .loopText, .labelText) > tspan {
-    color: var(--sl-color-white) !important;
-    fill: var(--sl-color-white) !important;
-    stroke: none !important;
-}
-.mermaid :is(.nodeLabel, text.actor, text.actor > tspan) {
-    font-weight: 600 !important;
-}
-.mermaid :is(.edgeLabel, .edgeLabel p, .edgeLabel rect, .labelBkg) {
-    background: var(--landing-raised) !important;
-    fill: var(--landing-raised);
-}
-.mermaid :is(.flowchart-link, .edgePath path, .messageLine0, .messageLine1) {
-    stroke: var(--sl-color-gray-3) !important;
-    stroke-width: 1.5px !important;
-}
-.mermaid :is(.actor-line, .loopLine) {
-    stroke: var(--sl-color-gray-4) !important;
-}
-.mermaid :is(.marker, .marker path, .arrowheadPath, marker path) {
-    fill: var(--sl-color-gray-3) !important;
-    stroke: var(--sl-color-gray-3) !important;
 }
 .mermaid rect.note {
     rx: 6px;
-    filter: none !important;
-    fill: color-mix(in srgb, var(--sl-color-accent) 18%, var(--sl-color-bg)) !important;
-    stroke: transparent !important;
+}
+.mermaid :is(.node text, text.actor) {
+    font-weight: 600;
+}
+.mermaid .edgeLabel rect {
+    stroke: none;
+}
+/* Passage itself stands out in every diagram. */
+.mermaid .node.passage rect {
+    fill: #ff7a3d;
+    stroke: none;
+}
+.mermaid .node.passage text {
+    fill: #240c02;
 }

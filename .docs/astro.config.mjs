@@ -85,12 +85,11 @@ export default defineConfig({
             customSelectors: { all: ['.illustration'] },
         })],
     }), mermaid({
-        // The colors come from diagrams.css, so that they follow the theme of the page.
+        // The colors and the font come from diagrams.css, so that they follow the theme of the page.
         theme: 'base',
         autoTheme: false,
         enableLog: false,
         mermaidConfig: {
-            fontFamily: 'var(--font-body), sans-serif',
             flowchart: {curve: 'basis', nodeSpacing: 32, rankSpacing: 56, padding: 14},
             sequence: {mirrorActors: false, messageFontSize: 14, actorFontSize: 15, noteFontSize: 14},
         },
