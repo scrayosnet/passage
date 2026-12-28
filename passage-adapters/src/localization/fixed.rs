@@ -10,7 +10,7 @@ const ADAPTER_TYPE: &str = "fixed_localization_adapter";
 
 /// Localization adapter backed by an in-memory message map.
 ///
-/// When a locale is not found, the adapter falls back to progressively shorter locale prefixes
+/// When a locale does not have a message, the adapter falls back to progressively shorter locale prefixes
 /// (e.g. `"en_us"` → `"en"`) and ultimately to `default_locale`. Case does not matter, and `-` is the
 /// same as `_`. If the key is still not found, the
 /// key itself is returned as the message.
@@ -106,23 +106,15 @@ impl LocalizationAdapter for FixedLocalizationAdapter {
         self.append_locale(&self.default_locale, &mut locales);
         debug!(locales = ?locales, "build locales");
 
-        let mut locale_messages = None;
-        for locale in &locales {
-            locale_messages = self.messages.get(*locale);
-            if locale_messages.is_some() {
-                break;
-            }
-        }
+        // A locale may lack some messages, such as a regional one that only changes a few.
+        let template = locales
+            .iter()
+            .filter_map(|locale| self.messages.get(*locale))
+            .find_map(|messages| messages.get(key));
 
-        let Some(locale_messages) = locale_messages else {
-            warn!(locales = ?locales, "cannot find locales");
-            metrics::adapter_duration::record(ADAPTER_TYPE, start);
-            return Ok(key.to_string());
-        };
-
-        let Some(template) = locale_messages.get(key) else {
+        let Some(template) = template else {
             if self.warn_unknown_keys {
-                warn!(key = key, "cannot find key");
+                warn!(key = key, locales = ?locales, "cannot find key");
             }
             metrics::adapter_duration::record(ADAPTER_TYPE, start);
             return Ok(key.to_string());
@@ -168,6 +160,18 @@ mod tests {
         assert_eq!(localize(&adapter, Some("en_gb")).await, "en");
         assert_eq!(localize(&adapter, Some("fr_fr")).await, "en");
         assert_eq!(localize(&adapter, None).await, "en");
+    }
+
+    #[tokio::test]
+    async fn a_locale_without_the_message_is_passed_over() {
+        let messages = [("en", "key"), ("de", "key"), ("de-DE", "other")].map(|(locale, key)| {
+            (
+                locale.to_owned(),
+                [(key.to_owned(), locale.to_owned())].into(),
+            )
+        });
+        let adapter = FixedLocalizationAdapter::new("en".to_owned(), messages.into(), true);
+        assert_eq!(localize(&adapter, Some("de_de")).await, "de");
     }
 
     #[tokio::test]
