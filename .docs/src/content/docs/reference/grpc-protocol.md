@@ -1,6 +1,6 @@
 ---
 title: gRPC Protocol Reference
-description: Every service and message that custom gRPC adapters use.
+description: Every gRPC service and message that custom adapters for Passage use, with all of their fields.
 sidebar:
     order: 2
 ---

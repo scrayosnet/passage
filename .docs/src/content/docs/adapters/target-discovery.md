@@ -1,6 +1,6 @@
 ---
 title: Target Discovery
-description: Tell Passage which backend servers there are.
+description: 'Tell Passage which Minecraft servers there are: from a fixed list, DNS records, Agones game servers or your own gRPC service.'
 sidebar:
     order: 3
 ---

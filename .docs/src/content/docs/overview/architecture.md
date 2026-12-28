@@ -1,8 +1,11 @@
 ---
 title: Architecture
-description: What happens between the moment a player joins and the moment they arrive on your server.
+description: 'What happens between the moment a player joins your Minecraft network and the moment they arrive on a server: login, configuration, discovery and transfer.'
 sidebar:
     order: 3
+head:
+  - tag: title
+    content: How a Minecraft Transfer Works in Passage
 ---
 
 Passage is a single program that listens on one port. It speaks just enough of the Minecraft protocol to log a player in and send them on.

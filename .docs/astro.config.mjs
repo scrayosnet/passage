@@ -65,6 +65,7 @@ export default defineConfig({
             },
         ],
         lastUpdated: true,
+        routeMiddleware: './src/routeData.ts',
         customCss: [
             './src/styles/global.css',
             './src/styles/landing.css',

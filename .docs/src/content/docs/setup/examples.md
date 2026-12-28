@@ -1,8 +1,11 @@
 ---
 title: Example Setups
-description: Complete configurations for typical networks, from a single server to several regions.
+description: Complete configurations of Passage for typical Minecraft networks, from a single server to several regions.
 sidebar:
     order: 4
+head:
+  - tag: title
+    content: Example Configurations for Minecraft Networks | Passage
 ---
 
 Pick the setup that resembles your network and adjust it. Each of them is a complete `config/config.yaml`. The [adapter pages](/adapters/) explain the options.

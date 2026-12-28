@@ -1,6 +1,6 @@
 ---
 title: Observability
-description: Collect metrics, logs and errors from Passage, and know which of them to watch.
+description: Collect metrics, logs and errors from Passage with OpenTelemetry and Sentry, and know which of them to watch.
 sidebar:
     order: 4
 ---

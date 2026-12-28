@@ -1,8 +1,11 @@
 ---
 title: Move From a Proxy
-description: Replace BungeeCord or Velocity with Passage step by step, with a way back.
+description: Replace your BungeeCord or Velocity proxy with Passage step by step. What changes, what takes the place of your plugins, and how to go back.
 sidebar:
     order: 6
+head:
+  - tag: title
+    content: Move from BungeeCord or Velocity to Passage
 ---
 
 This guide takes a network from BungeeCord, Velocity or Gate to Passage. If you are not sure yet whether you should, read [when to use Passage](/overview/comparison/#when-to-use-passage) first.

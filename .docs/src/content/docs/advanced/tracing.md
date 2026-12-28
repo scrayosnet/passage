@@ -1,6 +1,6 @@
 ---
 title: Tracing
-description: Follow a single login step by step, and across all servers a player visits.
+description: Follow a single login step by step with OpenTelemetry, and across all Minecraft servers that a player visits.
 sidebar:
     order: 5
 ---

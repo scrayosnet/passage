@@ -1,8 +1,11 @@
 ---
 title: Installation
-description: Install Passage with Docker, as a binary, on Kubernetes or with Pelican.
+description: Install Passage with Docker, as a binary, on Kubernetes or with Pelican, and keep it up to date.
 sidebar:
     order: 2
+head:
+  - tag: title
+    content: Install Passage with Docker, Cargo or Helm
 ---
 
 Passage is a single program without any dependencies. It needs a [configuration file](/setup/configuration-basics/) and one open TCP port. If you are new here, start with [Getting Started](/setup/).

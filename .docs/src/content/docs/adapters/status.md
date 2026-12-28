@@ -1,8 +1,11 @@
 ---
 title: Status Adapter
-description: Configure what players see in the server list.
+description: 'Configure what players see in the Minecraft server list: the message of the day, icon and player count, fixed or fetched over HTTP or gRPC.'
 sidebar:
     order: 1
+head:
+  - tag: title
+    content: 'Status Adapter: MOTD and Server List | Passage'
 ---
 
 The status adapter answers the ping of the server list: the message of the day, the player count, the version and the icon. It never decides who may join.

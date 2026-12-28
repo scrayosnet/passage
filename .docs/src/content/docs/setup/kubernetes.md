@@ -1,8 +1,11 @@
 ---
 title: Kubernetes
-description: Run Passage on Kubernetes with several instances, a stored secret and game servers from Agones.
+description: Run Passage on Kubernetes with several instances, a stored secret and Minecraft servers that Agones starts for you.
 sidebar:
     order: 7
+head:
+  - tag: title
+    content: Run a Minecraft Network on Kubernetes with Agones | Passage
 ---
 
 This guide installs Passage with its Helm chart. You need `kubectl` and Helm 3.8 or newer.

@@ -1,13 +1,13 @@
 ---
 title: Configuration Reference
-description: Every option of Passage, with its type, default and environment variable.
+description: Every option in the configuration of Passage, with its type, its default and the environment variable that sets it.
 sidebar:
     order: 1
 ---
 
 This page lists every option. For an introduction, see [Configuration Basics](/setup/configuration-basics/).
 
-## Overview
+## At a glance
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/scrayosnet/passage/main/config/schema.json

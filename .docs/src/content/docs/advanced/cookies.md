@@ -3,6 +3,9 @@ title: Cookies
 description: What Passage stores on the client, and how your servers can use it to recognize players without asking Mojang.
 sidebar:
     order: 2
+head:
+  - tag: title
+    content: Minecraft Cookies for Transferred Players | Passage
 ---
 
 Since 1.20.5, a server can store small pieces of data on the client, which keeps them during a transfer. Passage uses two of these cookies:

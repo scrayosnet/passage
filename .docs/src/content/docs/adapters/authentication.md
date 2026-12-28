@@ -1,6 +1,6 @@
 ---
 title: Authentication Adapter
-description: Configure how Passage verifies who is connecting.
+description: 'Configure how Passage verifies who is connecting: with Mojang, with your own service over gRPC, or not at all.'
 sidebar:
     order: 2
 ---

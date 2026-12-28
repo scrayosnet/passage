@@ -1,8 +1,11 @@
 ---
 title: Security
-description: How Passage verifies players and encrypts connections, and what you have to take care of yourself.
+description: How Passage verifies players and encrypts connections, and what you have to take care of yourself, such as firewalls and the secret for cookies.
 sidebar:
     order: 4
+head:
+  - tag: title
+    content: Security of a Minecraft Network with Passage
 ---
 
 Passage decides who enters your network. This page explains how it does that, what you can rely on, and what you have to do yourself.

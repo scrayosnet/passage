@@ -1,8 +1,11 @@
 ---
 title: Prepare Your Backend Servers
-description: The settings your Minecraft servers need, so that players can be transferred to them safely.
+description: The settings your Minecraft servers need, so that players can be transferred to them safely, including accepts-transfers and online mode.
 sidebar:
     order: 5
+head:
+  - tag: title
+    content: Prepare Paper and Vanilla Servers for Transfers | Passage
 ---
 
 After a transfer, players are connected to your server directly. Passage is no longer involved. This changes a few things if your servers used to sit behind a proxy. [Move from a proxy](/setup/migration/) covers the whole process.

@@ -1,6 +1,6 @@
 ---
 title: Discovery Actions
-description: Filter and sort the discovered servers until the right one comes first.
+description: Filter and sort the discovered Minecraft servers until the right one comes first, by metadata, player or how full they are.
 sidebar:
     order: 4
 ---

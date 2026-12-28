@@ -1,6 +1,6 @@
 ---
 title: Scaling and High Availability
-description: Run several instances of Passage, update them without a gap and grow with your network.
+description: Run several instances of Passage behind a load balancer, update them without a gap and see how many logins one instance handles.
 sidebar:
     order: 6
 ---
