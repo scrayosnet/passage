@@ -1,198 +1,108 @@
 ---
 title: Discovery Actions
-description: Configure how Passage filters, reorders, and selects backend servers after discovery.
+description: Filter and sort the discovered servers until the right one comes first.
 sidebar:
-    order: 5
+    order: 4
 ---
 
-Discovery actions form a **pipeline** that processes the list of targets returned by the [discovery adapter](/adapters/target-discovery/). Each action transforms the target list sequentially -- filtering, reordering, or selecting servers before the final target is chosen.
-
-## How the Pipeline Works
+Actions turn the list of all servers into the right server for one player. Each of them receives the list, changes it, and hands it on to the next. The player goes to the first target that is left.
 
 ```mermaid
 flowchart LR
-    D[Discovery Adapter] --> A1[Action 1<br/>e.g. Meta Filter]
-    A1 --> A2[Action 2<br/>e.g. gRPC Interceptor]
-    A2 --> A3[Action 3<br/>e.g. Player Fill]
-    A3 --> T[First Target<br/>Selected]
+    D[Discovery] -->|all targets| F[meta_filter]
+    F -->|matching ones| S[player_fill_strategy]
+    S -->|fullest first| T[First target]:::passage
 ```
-
-1. The **discovery adapter** produces an initial list of targets
-2. Each **action** in the `actions` array processes the list in order
-3. Actions can filter out targets, reorder them, or replace the list entirely
-4. After all actions run, the **first target** in the remaining list is selected for the transfer
-
-Actions are configured in `routes[].discovery.actions`:
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
+    type: grpc_discovery
+    address: "http://discovery-service:50051"
     actions:
     - type: meta_filter
       rules:
-      - key: "status"
+      - key: "type"
         op: equals
-        value: "online"
+        value: "lobby"
     - type: player_fill_strategy
       field: "players"
       max_players: 50
 ```
 
-:::tip
-Order matters. Put filters first so that later actions -- especially `player_fill_strategy` -- only see targets that are actually eligible.
-:::
+Actions run in the order in which they are listed, so put filters before anything that sorts. A filter only affects the targets that are in the list at that point. If the list is empty in the end, the player reads [`disconnect_no_target`](/advanced/localization/#disconnect_no_target).
 
----
+## Meta filter
 
-## Meta Filter
-
-Filters targets based on their metadata key-value pairs. All rules must match for a target to pass (AND logic).
+Keeps the targets whose metadata matches all of the rules.
 
 ```yaml
 actions:
 - type: meta_filter
   rules:
-  - key: "status"
-    op: equals
-    value: "online"
-  - key: "gamemode"
-    op: in
-    value: ["survival", "creative"]
-```
-
-### Filter Operations
-
-| Operation | Requires `value` | Description |
-|-----------|-----------------|-------------|
-| `equals` | string | Metadata field must equal the value |
-| `not_equals` | string | Metadata field must not equal the value |
-| `exists` | -- | Metadata field must exist (any value) |
-| `not_exists` | -- | Metadata field must not exist |
-| `in` | array of strings | Metadata field must be one of the values |
-| `not_in` | array of strings | Metadata field must not be any of the values |
-
-### Examples
-
-**Filter by server type:**
-```yaml
-- type: meta_filter
-  rules:
   - key: "type"
     op: equals
     value: "lobby"
-```
-
-**Filter by region (multiple allowed):**
-```yaml
-- type: meta_filter
-  rules:
   - key: "region"
     op: in
     value: ["eu-west", "eu-central"]
-```
-
-**Exclude maintenance servers:**
-```yaml
-- type: meta_filter
-  rules:
   - key: "maintenance"
     op: not_exists
 ```
 
-**Combine multiple conditions (all must match):**
-```yaml
-- type: meta_filter
-  rules:
-  - key: "status"
-    op: equals
-    value: "online"
-  - key: "type"
-    op: equals
-    value: "lobby"
-  - key: "version"
-    op: in
-    value: ["1.21.4", "1.21.5"]
-```
+| Operation | Value | Keeps a target if | If the key is missing |
+|-----------|-------|-------------------|-----------------------|
+| `equals` | text | the value is the same | dropped |
+| `not_equals` | text | the value is different | kept |
+| `in` | list | the value is in the list | dropped |
+| `not_in` | list | the value is not in the list | kept |
+| `exists` | *none* | the key is there | dropped |
+| `not_exists` | *none* | the key is not there | kept |
 
----
+Metadata is always text. Put numbers and booleans in quotes, for example `value: "1"`.
 
-## Player Allow Filter
+:::tip[Every player is rejected?]
+Check that your discovery adapter provides the key you filter on. DNS targets, for example, only have `domain`, `priority` and `weight`, so a rule like `status equals online` drops all of them.
+:::
 
-Whitelists players by username, username regex pattern, or UUID. Only players matching at least one criterion can proceed. If all fields are empty/null, **all players are blocked**.
+## Player allow filter
+
+Lets a player pass if at least one of the criteria matches. For everyone else, all targets are dropped.
 
 ```yaml
 actions:
 - type: player_allow_filter
-  usernames:
-  - "AdminPlayer"
-  - "Moderator1"
-  ids:
-  - "069a79f4-44e9-4726-a5be-fca90e38aaf5"
-```
-
-### Fields
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `usernames` | array of strings (optional) | `null` | Exact usernames to allow. Disabled if null. |
-| `username` | string (optional) | `null` | Regex pattern to match usernames. Disabled if null. |
-| `ids` | array of strings (optional) | `null` | Player UUIDs to allow. Disabled if null. |
-
-### Examples
-
-**Allow specific players:**
-```yaml
-- type: player_allow_filter
-  usernames: ["AdminPlayer", "VIPUser"]
-```
-
-**Allow by regex (e.g., staff naming convention):**
-```yaml
-- type: player_allow_filter
-  username: "^(Admin|Mod)_.*"
-```
-
-**Allow by UUID:**
-```yaml
-- type: player_allow_filter
+  usernames: ["Alice", "Bob"]
+  username: "^Staff_"
   ids: ["069a79f4-44e9-4726-a5be-fca90e38aaf5"]
 ```
 
----
+| Field | Type | Description |
+|-------|------|-------------|
+| `usernames` | array | Exact names, case-sensitive |
+| `username` | regex | Pattern for the name. It may match anywhere, so use `^` and `$` |
+| `ids` | array | Player UUIDs |
 
-## Player Block Filter
+Without any criterion, nobody passes. Prefer `ids` for real players, because names can change.
 
-Blacklists players by username, username regex pattern, or UUID. Players matching any criterion are disconnected. If all fields are empty/null, **all players are allowed**.
+## Player block filter
+
+The opposite: drops all targets if at least one of the criteria matches. The fields are the same.
 
 ```yaml
 actions:
 - type: player_block_filter
-  usernames:
-  - "BannedPlayer"
-  username: "^Bot_.*"
+  ids: ["069a79f4-44e9-4726-a5be-fca90e38aaf5"]
 ```
 
-### Fields
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `usernames` | array of strings (optional) | `null` | Exact usernames to block. Disabled if null. |
-| `username` | string (optional) | `null` | Regex pattern to match usernames to block. Disabled if null. |
-| `ids` | array of strings (optional) | `null` | Player UUIDs to block. Disabled if null. |
-
----
-
-## Player Fill Strategy
-
-Reorders targets so that the fullest server below the `max_players` capacity ends up first. Servers at or above `max_players` are sorted behind all non-full servers, and among themselves from least to most full. Targets are compared by `priority` first, so this action only reorders within a priority group. After sorting, priorities are recomputed from zero.
-
-:::caution
-This action **reorders**, it never removes targets. If every server is at or above `max_players`, the least-full one is still selected. Use a [`meta_filter`](#meta-filter) beforehand if you need targets to be excluded outright.
+:::caution[Not a replacement for bans]
+Both filters only apply to players who come through Passage. Someone who knows the address of a server can connect to it directly, so keep your bans on the servers as well.
 :::
+
+## Player fill strategy
+
+Sorts the targets so that servers fill up one after another: the fullest server that still has room comes first, and full servers come last.
 
 ```yaml
 actions:
@@ -201,43 +111,30 @@ actions:
   max_players: 50
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `field` | string | `""` | Metadata key containing the current player count. |
-| `max_players` | integer | `0` | Capacity threshold above which a server counts as full. |
+| `field` | string | *required* | Metadata key with the current player count |
+| `max_players` | integer | *required* | From this count on, a server counts as full |
 
-A target whose metadata lacks `field`, or whose value does not parse as an unsigned integer, is treated as having **0 players**.
+With `max_players: 50`, the order would be:
 
-### How It Works
+| Target | Players | Position |
+|--------|---------|----------|
+| `lobby-1` | 45 | 1, the fullest with room |
+| `lobby-2` | 38 | 2 |
+| `lobby-3` | 50 | 3, full |
 
-Given targets with metadata:
-```
-hub-1: players=45, hub-2: players=38, hub-3: players=50
-```
+- It never removes a target. If all servers are full, the player is still sent to the first of them.
+- Targets with a lower `priority` always come first. The player count only decides between equal priorities.
+- A missing or invalid count is treated as 0.
 
-With `max_players: 50`:
-1. `hub-3` (50 players) counts as full and is sorted behind the others
-2. `hub-1` (45 players) is preferred over `hub-2` (38 players) -- fills the fullest server first
-3. The resulting order is `hub-1`, `hub-2`, `hub-3`, and the player is transferred to `hub-1`
-
-:::note[Where the player count comes from]
-This action reads the count from the target metadata -- it never queries your servers. Whatever produces the targets must therefore attach a live count under `field`:
-
-- `fixed_discovery` -- metadata is static and never updates on its own
-- `dns_discovery` -- DNS records carry no player counts, only `domain`, `priority` and `weight`
-- `agones_discovery` -- counts can be surfaced through the GameServer metadata you allocate on
-- `grpc_discovery` or a [gRPC action](#grpc-action) -- the natural place to inject live counts
-
-Without a live count in `field`, every target is treated as having 0 players and the action degenerates into a no-op.
+:::note[The count has to be live]
+This action never asks your servers. It relies on what the discovery adapter provides, and only `grpc_discovery` or a gRPC action can provide live counts. With `fixed_discovery`, the numbers never change and everyone ends up on the same server.
 :::
 
----
+## gRPC action
 
-## gRPC Action
-
-Delegates the action to a custom gRPC service. The service receives the current target list and player information, and returns a modified list. This allows for arbitrary custom logic like region-based routing, skill-based matchmaking, or queue systems.
+Hands the list and the player to your own service, which returns a new list or turns the player away.
 
 ```yaml
 actions:
@@ -245,104 +142,34 @@ actions:
   address: "http://router-service:50051"
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `address` | string | `""` | The gRPC service endpoint URL. |
+| `address` | string | *required* | URL of the service, including `http://` |
 
-### gRPC Service Definition
+The service implements [`DiscoveryAction`](/reference/grpc-protocol/#discovery-action-service-discovery_actionproto). At this point the player has been authenticated, so the name and UUID can be trusted. That makes it the right place to route by rank or party, send players back to where they left, or [refuse them with your own message](/advanced/localization/#custom-messages).
 
-The service must implement the `DiscoveryAction` service from `discovery_action.proto`:
+## Combine discovery adapters
 
-```protobuf
-service DiscoveryAction {
-    rpc Apply(ApplyRequest) returns (ApplyResponse);
-}
-```
-
-The `ApplyRequest` includes:
-- `client` (`ClientInfo`): Client address, server address, protocol version
-- `player` (`PlayerInfo`): Player name and UUID
-- `targets` (repeated `Target`): The current target list to process
-
-The `ApplyResponse` uses a `oneof` field:
-- Return `targets` (a `Targets` message) with the modified target list
-- Return a `key` (string) to reject the connection with a localization key
-
-See the [gRPC Protocol Reference](/reference/grpc-protocol/) for full message definitions and the [Custom gRPC Adapters](/advanced/grpc-adapters/) guide for implementation examples.
-
----
-
-## Pipeline Examples
-
-### Simple: Filter and Fill
-
-Filter out offline servers, then fill the fullest available server:
+Every discovery adapter can also be used as an action. It then adds its targets to the end of the list. This route offers a static waiting room in addition to whatever the discovery service returns:
 
 ```yaml
 discovery:
-  type: fixed_discovery
-  targets:
-  - identifier: "lobby-1"
-    address: "10.0.1.10:25565"
-    meta:
-      status: "online"
-      players: "45"
-  - identifier: "lobby-2"
-    address: "10.0.1.11:25565"
-    meta:
-      status: "online"
-      players: "38"
-  - identifier: "lobby-3"
-    address: "10.0.1.12:25565"
-    meta:
-      status: "maintenance"
-      players: "0"
+  type: grpc_discovery
+  address: "http://discovery-service:50051"
   actions:
   - type: meta_filter
     rules:
     - key: "status"
       op: equals
       value: "online"
-  - type: player_fill_strategy
-    field: "players"
-    max_players: 50
+  - type: fixed_discovery
+    targets:
+    - identifier: "waiting-room"
+      address: "203.0.113.99:25565"
 ```
 
-### Advanced: Filter, Intercept, Fill
+If the filter leaves no server, the waiting room is the only target. Otherwise it stays at the end of the list.
 
-Combine built-in filters with a custom gRPC interceptor:
-
-```yaml
-discovery:
-  type: dns_discovery
-  domain: "servers.example.net"
-  record_type: srv
-  actions:
-  - type: meta_filter
-    rules:
-    - key: "status"
-      op: equals
-      value: "online"
-  - type: grpc
-    address: "http://interceptor:50051"
-  - type: player_fill_strategy
-    field: "players"
-    max_players: 50
-```
-
-### Whitelist-Only Server
-
-Only allow specific players:
-
-```yaml
-discovery:
-  type: fixed_discovery
-  targets:
-  - identifier: "beta-server"
-    address: "10.0.1.10:25565"
-  actions:
-  - type: player_allow_filter
-    usernames: ["Tester1", "Tester2", "AdminPlayer"]
-```
+:::caution[Player filters come last]
+If you combine this with a [player filter](#player-allow-filter), put the filter after every discovery adapter. Otherwise, blocked players still reach the servers that are added after it.
+:::

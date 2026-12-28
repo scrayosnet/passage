@@ -1,416 +1,349 @@
 ---
 title: Custom gRPC Adapters
-description: Learn how to implement custom gRPC adapters for Passage.
+description: Write your own adapters in any language, from a dynamic server list entry to player-specific routing.
 sidebar:
-  order: 2
+    order: 3
 ---
 
-import { FileTree, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Steps, TabItem, Tabs } from '@astrojs/starlight/components';
 
-This guide shows you how to create custom gRPC adapters for Passage, enabling you to implement complex routing logic, integrate with existing systems, and extend Passage's functionality using any programming language.
+If the built-in adapters do not cover what you need, Passage can ask a service of yours instead. Any language with gRPC support works.
 
-## Why gRPC Adapters?
+| Service | Question | Configured in |
+|---------|----------|---------------|
+| `Status` | What does the server list show? | [`status`](/adapters/status/#grpc) |
+| `Authentication` | Who is this player? | [`authentication`](/adapters/authentication/#grpc) |
+| `Discovery` | Which servers are there? | [`discovery`](/adapters/target-discovery/#grpc) |
+| `DiscoveryAction` | Which of them does this player get? | [`discovery.actions`](/adapters/discovery-actions/#grpc-action) |
+| `Localization` | How is this message worded? | [`localization`](/advanced/localization/#grpc-adapter) |
 
-gRPC adapters allow you to:
-- **Implement custom business logic** in any language with gRPC support
-- **Integrate with existing infrastructure** (databases, APIs, services)
-- **Maintain separation of concerns** between Passage and your application logic
-- **Scale independently** from Passage
+This takes some programming experience. You only implement the ones you need. Most networks get by with `Discovery` or `DiscoveryAction`. The [protocol reference](/reference/grpc-protocol/) describes every message.
 
-## Prerequisites
+## Your first adapter
 
-- Basic understanding of gRPC and Protocol Buffers
-- A programming language with gRPC support (Go, Java, Python, Node.js, Rust, etc.)
-- The Passage proto definitions
-
-## Proto Definitions
-
-Passage provides proto definitions for all six gRPC services. These are available in the repository:
-
-<FileTree>
-
-- passage-adapters/grpc/proto/adapter/
-  - adapter.proto Common types (Target, Address, MetaEntry, Profile, ClientInfo, PlayerInfo)
-  - status.proto Status service
-  - authentication.proto Authentication service
-  - discovery.proto Discovery service
-  - discovery_action.proto Discovery Action service
-  - localization.proto Localization service
-
-</FileTree>
-
-## Available gRPC Services
-
-Passage uses gRPC in four adapter categories. Each service handles a different phase of the connection:
-
-| Service | Proto File | Config `type` | Purpose |
-|---------|-----------|---------------|---------|
-| `Status` | `status.proto` | `grpc` (in `status`) | Server list ping response |
-| `Authentication` | `authentication.proto` | `grpc` (in `authentication`) | Player identity verification |
-| `Discovery` | `discovery.proto` | `grpc_discovery` (in `discovery`) | Backend server discovery |
-| `DiscoveryAction` | `discovery_action.proto` | `grpc` (in `discovery.actions`) | Target list transformation |
-| `Localization` | `localization.proto` | `grpc` (in `localization`) | Disconnect message translation |
-
-See the [gRPC Protocol Reference](/reference/grpc-protocol/) for complete message definitions.
-
----
-
-## Example: Status Adapter in Go
+This service shows a live player count in the server list.
 
 <Steps>
 
-1. **Set up your project and generate code from the proto files**
+1. **Get the protocol files**
+
+   Create a project and copy the directory [`passage-adapters/grpc/proto`](https://github.com/scrayosnet/passage/tree/main/passage-adapters/grpc/proto) of the Passage repository into it:
 
    ```bash
-   mkdir passage-status-adapter && cd passage-status-adapter
-   go mod init github.com/yourorg/passage-status-adapter
-
-   # Copy protos from the Passage repository
-   mkdir -p proto/adapter
-   cp /path/to/passage/passage-adapters/grpc/proto/adapter/*.proto proto/adapter/
-
-   # Generate Go code
-   protoc --go_out=. --go_opt=paths=source_relative \
-       --go-grpc_out=. --go-grpc_opt=paths=source_relative \
-       proto/adapter/*.proto
+   mkdir passage-status && cd passage-status
+   git clone --depth 1 https://github.com/scrayosnet/passage.git /tmp/passage
+   cp -r /tmp/passage/passage-adapters/grpc/proto .
    ```
 
-2. **Implement the Status service**
+2. **Generate the code**
+
+   <Tabs syncKey="grpc-language">
+   <TabItem label="Go">
+
+   This needs `protoc` and its [plugins for Go](https://grpc.io/docs/languages/go/quickstart/#prerequisites). The protocol files name no Go package, so the options do.
+
+   ```bash
+   go mod init example.net/passage-status
+
+   PKG=example.net/passage-status/proto/adapter
+   OPTS=()
+   for FILE in adapter status authentication discovery discovery_action localization; do
+     OPTS+=("--go_opt=Madapter/$FILE.proto=$PKG" "--go-grpc_opt=Madapter/$FILE.proto=$PKG")
+   done
+
+   protoc -I proto "${OPTS[@]}" \
+     --go_out=proto --go_opt=paths=source_relative \
+     --go-grpc_out=proto --go-grpc_opt=paths=source_relative \
+     proto/adapter/*.proto
+   go mod tidy
+   ```
+
+   </TabItem>
+   <TabItem label="Python">
+
+   ```bash
+   pip install grpcio grpcio-tools
+   python -m grpc_tools.protoc -I proto \
+     --python_out=. --grpc_python_out=. \
+     proto/adapter/*.proto
+   ```
+
+   </TabItem>
+   </Tabs>
+
+3. **Implement the service**
+
+   <Tabs syncKey="grpc-language">
+   <TabItem label="Go">
 
    ```go
+   // main.go
    package main
 
    import (
-       "context"
-       "log"
-       "net"
+   	"context"
+   	"log"
+   	"net"
 
-       pb "github.com/yourorg/passage-status-adapter/proto/adapter"
-       "google.golang.org/grpc"
+   	"google.golang.org/grpc"
+   	"google.golang.org/protobuf/proto"
+
+   	pb "example.net/passage-status/proto/adapter"
    )
 
    type statusServer struct {
-       pb.UnimplementedStatusServer
+   	pb.UnimplementedStatusServer
    }
 
    func (s *statusServer) GetStatus(ctx context.Context, req *pb.StatusRequest) (*pb.StatusResponse, error) {
-       return &pb.StatusResponse{
-           Status: &pb.StatusData{
-               Version: &pb.ProtocolVersion{
-                   Name:     "My Network",
-                   Protocol: int32(req.Protocol),
-               },
-               Players: &pb.Players{
-                   Online: 42,
-                   Max:    100,
-               },
-               Description: stringPtr(`{"text":"Welcome!","color":"gold"}`),
-           },
-       }, nil
+   	return &pb.StatusResponse{
+   		Status: &pb.StatusData{
+   			// Sending back the client's own version makes the server look compatible.
+   			Version:     &pb.ProtocolVersion{Name: "1.20.5+", Protocol: int32(req.Protocol)},
+   			Players:     &pb.Players{Online: countPlayers(), Max: 100},
+   			Description: proto.String(`{"text":"Welcome!","color":"gold"}`),
+   		},
+   	}, nil
    }
 
-   func stringPtr(s string) *string { return &s }
+   func countPlayers() uint32 {
+   	return 42 // Ask your own systems here.
+   }
 
    func main() {
-       lis, _ := net.Listen("tcp", ":50051")
-       s := grpc.NewServer()
-       pb.RegisterStatusServer(s, &statusServer{})
-       log.Println("Status adapter listening on :50051")
-       s.Serve(lis)
+   	listener, err := net.Listen("tcp", ":50051")
+   	if err != nil {
+   		log.Fatal(err)
+   	}
+   	server := grpc.NewServer()
+   	pb.RegisterStatusServer(server, &statusServer{})
+   	log.Fatal(server.Serve(listener))
    }
    ```
 
-3. **Configure Passage**
+   </TabItem>
+   <TabItem label="Python">
+
+   ```python
+   # main.py
+   from concurrent import futures
+
+   import grpc
+   from adapter import status_pb2, status_pb2_grpc
+
+
+   def count_players():
+       return 42  # Ask your own systems here.
+
+
+   class Status(status_pb2_grpc.StatusServicer):
+       def GetStatus(self, request, context):
+           return status_pb2.StatusResponse(
+               status=status_pb2.StatusData(
+                   # Sending back the client's own version makes the server look compatible.
+                   version=status_pb2.ProtocolVersion(name="1.20.5+", protocol=request.protocol),
+                   players=status_pb2.Players(online=count_players(), max=100),
+                   description='{"text":"Welcome!","color":"gold"}',
+               )
+           )
+
+
+   if __name__ == "__main__":
+       server = grpc.server(futures.ThreadPoolExecutor())
+       status_pb2_grpc.add_StatusServicer_to_server(Status(), server)
+       server.add_insecure_port("[::]:50051")
+       server.start()
+       server.wait_for_termination()
+   ```
+
+   </TabItem>
+   </Tabs>
+
+4. **Start it and connect Passage**
+
+   Start the service first. Passage connects to all of its adapters at startup and exits if one of them cannot be reached.
 
    ```yaml
+   # config/config.yaml
    routes:
-   - hostname: "mc.example.net"
+   - hostname: ".*"
      status:
        type: grpc
        address: "http://localhost:50051"
    ```
 
+   Refresh the server list, and it shows 42 players.
+
 </Steps>
 
----
+## Provide live servers
 
-## Example: Discovery Adapter in Python
-
-Implement a discovery adapter that returns servers from your infrastructure:
+A discovery service returns the servers that exist right now, together with anything that later actions need, such as the player count.
 
 ```python
-# server.py
-import grpc
-from concurrent import futures
-import adapter.discovery_pb2 as discovery_pb2
-import adapter.discovery_pb2_grpc as discovery_grpc
-import adapter.adapter_pb2 as adapter_pb2
+from adapter import adapter_pb2, discovery_pb2, discovery_pb2_grpc
 
-class DiscoveryService(discovery_grpc.DiscoveryServicer):
+
+class Discovery(discovery_pb2_grpc.DiscoveryServicer):
     def GetTargets(self, request, context):
-        # request.client contains ClientInfo (client_address, server_address, protocol_version)
-        servers = [
-            {"id": "hub-1", "host": "10.0.1.10", "port": 25565,
-             "meta": {"type": "hub", "players": "15", "status": "online"}},
-            {"id": "hub-2", "host": "10.0.1.11", "port": 25565,
-             "meta": {"type": "hub", "players": "38", "status": "online"}},
-        ]
-
-        targets = []
-        for s in servers:
-            targets.append(adapter_pb2.Target(
-                identifier=s["id"],
-                address=adapter_pb2.Address(hostname=s["host"], port=s["port"]),
-                meta=[adapter_pb2.MetaEntry(key=k, value=v) for k, v in s["meta"].items()],
-            ))
-
-        return discovery_pb2.TargetsResponse(targets=targets)
-
-def serve():
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
-    discovery_grpc.add_DiscoveryServicer_to_server(DiscoveryService(), server)
-    server.add_insecure_port("[::]:50051")
-    server.start()
-    server.wait_for_termination()
-
-if __name__ == "__main__":
-    serve()
+        return discovery_pb2.TargetsResponse(
+            targets=[
+                adapter_pb2.Target(
+                    identifier=server.name,
+                    # The address that players connect to, always as an IP address.
+                    address=adapter_pb2.Address(hostname=server.ip, port=server.port),
+                    meta=[
+                        adapter_pb2.MetaEntry(key="players", value=str(server.players)),
+                        adapter_pb2.MetaEntry(key="region", value=server.region),
+                    ],
+                )
+                for server in online_servers()  # Your own registry
+            ]
+        )
 ```
-
-**Configuration:**
 
 ```yaml
-routes:
-- hostname: "mc.example.net"
-  discovery:
-    type: grpc_discovery
-    address: "http://localhost:50051"
+discovery:
+  type: grpc_discovery
+  address: "http://localhost:50051"
+  actions:
+  - type: player_fill_strategy
+    field: "players"
+    max_players: 50
 ```
 
----
+This runs on every login. Answer from memory rather than querying each server.
 
-## Example: Discovery Action with Database Routing
+## Route by player
 
-A discovery action adapter that routes players based on database preferences:
+Discovery does not know who is joining. An action does, and by then the player has been authenticated. This one puts the servers in the player's preferred region first:
 
 ```go
-package main
+func (s *actionServer) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyResponse, error) {
+	var region string
+	err := s.db.QueryRowContext(ctx,
+		"SELECT region FROM players WHERE uuid = $1", req.Player.Id,
+	).Scan(&region)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("query region: %w", err)
+	}
 
-import (
-    "context"
-    "database/sql"
-    "log"
-    "net"
+	// Without a preference, no server matches and the order stays the same.
+	matches := func(target *pb.Target) int {
+		for _, entry := range target.Meta {
+			if entry.Key == "region" && entry.Value == region {
+				return 0
+			}
+		}
+		return 1
+	}
+	slices.SortStableFunc(req.Targets, func(a, b *pb.Target) int {
+		return matches(a) - matches(b)
+	})
 
-    pb "github.com/yourorg/passage-router/proto/adapter"
-    _ "github.com/lib/pq"
-    "google.golang.org/grpc"
-)
-
-type routerServer struct {
-    pb.UnimplementedDiscoveryActionServer
-    db *sql.DB
-}
-
-func (s *routerServer) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyResponse, error) {
-    // Get player's preferred region from database
-    var preferredRegion string
-    err := s.db.QueryRowContext(ctx,
-        "SELECT preferred_region FROM player_preferences WHERE uuid = $1",
-        req.Player.Id,
-    ).Scan(&preferredRegion)
-
-    if err != nil {
-        // No preference found, return all targets unchanged
-        return &pb.ApplyResponse{
-            Reason: &pb.ApplyResponse_Targets{
-                Targets: &pb.Targets{Targets: req.Targets},
-            },
-        }, nil
-    }
-
-    // Filter to preferred region
-    var filtered []*pb.Target
-    for _, target := range req.Targets {
-        if getMetadata(target, "region") == preferredRegion {
-            filtered = append(filtered, target)
-        }
-    }
-
-    // Fall back to all targets if none match
-    if len(filtered) == 0 {
-        filtered = req.Targets
-    }
-
-    return &pb.ApplyResponse{
-        Reason: &pb.ApplyResponse_Targets{
-            Targets: &pb.Targets{Targets: filtered},
-        },
-    }, nil
-}
-
-func getMetadata(target *pb.Target, key string) string {
-    for _, entry := range target.Meta {
-        if entry.Key == key {
-            return entry.Value
-        }
-    }
-    return ""
-}
-
-func main() {
-    db, _ := sql.Open("postgres", "postgresql://user:pass@localhost/passage?sslmode=disable")
-    defer db.Close()
-
-    lis, _ := net.Listen("tcp", ":50051")
-    s := grpc.NewServer()
-    pb.RegisterDiscoveryActionServer(s, &routerServer{db: db})
-    log.Println("Router adapter listening on :50051")
-    s.Serve(lis)
+	return &pb.ApplyResponse{
+		Reason: &pb.ApplyResponse_Targets{Targets: &pb.Targets{Targets: req.Targets}},
+	}, nil
 }
 ```
 
-**Configuration:**
+If your targets have IPv6 addresses, put them in brackets before you return them. Passage sends them without, but expects them with brackets.
 
 ```yaml
-routes:
-- hostname: "mc.example.net"
-  discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
-    actions:
-    - type: meta_filter
-      rules:
-      - key: "status"
-        op: equals
-        value: "online"
-    - type: grpc
-      address: "http://localhost:50051"
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
+discovery:
+  type: grpc_discovery
+  address: "http://localhost:50051"
+  actions:
+  - type: grpc
+    address: "http://localhost:50052"
 ```
 
-:::tip
-Discovery action adapters can **reject** a player by returning a `key` (localization key) instead of `targets`. This is useful for implementing queue systems or access control.
-:::
+## Turn players away
 
----
-
-## Example: Authentication Adapter
-
-A custom authentication adapter for integration with your own account system:
+Actions and authentication services can refuse a player by returning the name of a [message](/advanced/localization/#custom-messages) instead of a result:
 
 ```go
-func (s *authServer) Authenticate(ctx context.Context, req *pb.AuthenticationRequest) (*pb.AuthenticationResponse, error) {
-    // req.Player contains name and id
-    // req.SharedSecret and req.EncodedPublic contain encryption data
-    // req.Client contains client/server addresses and protocol version
-
-    // Verify the player against your account system
-    profile, err := s.verifyPlayer(ctx, req.Player.Name, req.SharedSecret)
-    if err != nil {
-        // Reject: return a localization key for the disconnect message
-        return &pb.AuthenticationResponse{
-            Reason: &pb.AuthenticationResponse_Key{
-                Key: "disconnect_unauthenticated",
-            },
-        }, nil
-    }
-
-    // Accept: return the player's profile
-    return &pb.AuthenticationResponse{
-        Reason: &pb.AuthenticationResponse_Profile{
-            Profile: &pb.Profile{
-                Id:   profile.UUID,
-                Name: profile.Name,
-                Properties: []*pb.ProfileProperty{
-                    {Name: "textures", Value: profile.TextureData, Signature: &profile.Signature},
-                },
-            },
-        },
-    }, nil
-}
-```
-
-**Configuration:**
-
-```yaml
-routes:
-- hostname: "mc.example.net"
-  authentication:
-    type: grpc
-    address: "http://localhost:50051"
-```
-
----
-
-## Rejecting Connections
-
-Both the Authentication and DiscoveryAction services can reject players by returning a `key` instead of a successful response. The `key` is a localization key that Passage resolves using the route's [localization adapter](/advanced/localization/):
-
-```go
-// Reject in DiscoveryAction
 return &pb.ApplyResponse{
-    Reason: &pb.ApplyResponse_Key{Key: "disconnect_queue_full"},
-}, nil
-
-// Reject in Authentication
-return &pb.AuthenticationResponse{
-    Reason: &pb.AuthenticationResponse_Key{Key: "disconnect_unauthenticated"},
+	Reason: &pb.ApplyResponse_Key{Key: "disconnect_queue_full"},
 }, nil
 ```
 
-The player sees the localized message for that key in their client language.
+Refusals from an action appear in the player's language. Those from an authentication service always use the `default_locale`, because the client has not reported its language yet. They have to be [plain text](/advanced/localization/#text-format).
 
----
+## Authenticate players
 
-## Testing with grpcurl
+Prefer an action if you only want to run additional checks. An authentication service replaces the check at Mojang, so you have to do that yourself:
 
-Test your adapters using `grpcurl`:
+- The name and UUID in the request are what the client claims. Nobody has verified them yet.
+- The client always contacts Mojang before Passage asks you, so this does not enable logins without a Minecraft account.
+- Your service is not asked if the player has a valid [authentication cookie](/advanced/cookies/#authentication-cookie).
+
+To verify a player, send the hash of the connection to Mojang's session server. Clients from 26.4 on provide it as `server_hash`. For older ones, you calculate it.
+
+```go
+// serverHash returns the hash under which the client registered its login at Mojang.
+func serverHash(req *pb.AuthenticationRequest) string {
+	if req.ServerHash != "" {
+		return req.ServerHash
+	}
+	sum := sha1.Sum(append(slices.Clone(req.SharedSecret), req.EncodedPublic...))
+
+	// Minecraft writes the hash as a signed number.
+	hash := new(big.Int).SetBytes(sum[:])
+	if sum[0]&0x80 != 0 {
+		hash.Sub(hash, new(big.Int).Lsh(big.NewInt(1), 160))
+	}
+	return hash.Text(16)
+}
+
+func (s *authServer) Authenticate(ctx context.Context, req *pb.AuthenticationRequest) (*pb.AuthenticationResponse, error) {
+	query := url.Values{"username": {req.Player.Name}, "serverId": {serverHash(req)}}
+	profile, err := s.hasJoined(ctx, "https://sessionserver.mojang.com/session/minecraft/hasJoined?"+query.Encode())
+	if err != nil {
+		return nil, fmt.Errorf("ask session server: %w", err)
+	}
+	if profile == nil || s.isBanned(profile.Id) {
+		return &pb.AuthenticationResponse{
+			Reason: &pb.AuthenticationResponse_Key{Key: "disconnect_unauthenticated"},
+		}, nil
+	}
+	return &pb.AuthenticationResponse{
+		Reason: &pb.AuthenticationResponse_Profile{Profile: profile},
+	}, nil
+}
+```
+
+`hasJoined` sends the request and turns the JSON into a `pb.Profile`. It returns `nil` if Mojang answers `204 No Content`, which means that the player is not who they claim to be. Always return the name and UUID that Mojang sent, not those from the request.
+
+## Test an adapter
+
+[grpcurl](https://github.com/fullstorydev/grpcurl) calls your service without Minecraft or Passage:
 
 ```bash
-# Test Status adapter
-grpcurl -plaintext -import-path ./proto -proto adapter/status.proto \
-  -d '{"client_address":{"hostname":"127.0.0.1","port":12345},"server_address":{"hostname":"localhost","port":25565},"protocol":769}' \
+grpcurl -plaintext -import-path proto -proto adapter/status.proto \
+  -d '{"client_address":{"hostname":"198.51.100.7","port":54321},"protocol":778}' \
   localhost:50051 scrayosnet.passage.adapter.Status/GetStatus
-
-# Test Discovery adapter
-grpcurl -plaintext -import-path ./proto -proto adapter/discovery.proto \
-  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345},"server_address":{"hostname":"localhost","port":25565},"protocol_version":769}}' \
-  localhost:50051 scrayosnet.passage.adapter.Discovery/GetTargets
-
-# Test DiscoveryAction adapter
-grpcurl -plaintext -import-path ./proto -proto adapter/discovery_action.proto \
-  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345}},"player":{"name":"Steve","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5"},"targets":[{"identifier":"hub-1","address":{"hostname":"10.0.1.10","port":25565}}]}' \
-  localhost:50051 scrayosnet.passage.adapter.DiscoveryAction/Apply
 ```
 
-## Best Practices
+The reference has a [command for every service](/reference/grpc-protocol/#test-with-grpcurl).
 
-### Performance
-- **Keep response times under 50ms** -- slow adapters delay player connections
-- **Use connection pooling** for database and HTTP connections
-- **Cache expensive lookups** where possible
+## Run it in production
 
-### Reliability
-- **Always return a response** -- never leave Passage waiting
-- **Handle errors gracefully** -- return default values or reject with a meaningful localization key
-- **Implement health checks** using the gRPC health checking protocol
+**If a call fails**, Passage does not try again. What happens depends on the service:
 
-### Deployment
-- **Run close to Passage** to minimize network latency
-- **Use plaintext `http://` addresses** -- Passage's gRPC client is built without a TLS backend. An
-  `https://` address does not fail loudly; it connects in plaintext to the TLS port and every call
-  then fails. For transport encryption, terminate TLS next to the adapter with a sidecar or service
-  mesh, and keep the adapter itself reachable over a trusted network.
-- **Monitor response times** with your observability stack
+| Service | Result of an error or an invalid answer |
+|---------|------------------------------------------|
+| `Status` | The server appears offline in the server list |
+| `Authentication` | The player reads `disconnect_unauthenticated` |
+| `Discovery`, `DiscoveryAction` | The player reads `disconnect_no_target` |
+| `Localization` | The player reads the name of the message |
 
-### Debugging
+**Answer quickly.** The player waits for every call. Passage sets no deadline of its own, so a service that hangs keeps the player waiting until the [`timeout`](/reference/configuration/#timeout) of the connection. The [`adapter_duration`](/advanced/observability/#metrics) metric shows how long your services take.
 
-Enable Passage debug logs to see adapter communication:
+**Start adapters first.** All of them have to be reachable when Passage starts. Later interruptions are fine: Passage reconnects on the next call.
 
-```bash
-RUST_LOG=passage=debug passage
-```
+**Keep the traffic private.** Addresses always start with `http://`. TLS is not supported. With an `https://` address, Passage refuses to start. Up to 2.0.0-rc8, it starts, but the traffic is still not encrypted. Use a trusted network, or encrypt the connection with a service mesh or sidecar. This matters most for authentication, because the request contains the encryption key of clients up to 26.3.
+
+**Traces end at Passage.** It records how long a call took, but does not send the trace ID along. Your service cannot continue the trace yet.
+
+To see why a call failed, start Passage with `RUST_LOG=passage=debug`. Successful calls do not appear in the log.

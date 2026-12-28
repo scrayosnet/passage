@@ -1,347 +1,89 @@
 ---
 title: Comparison
-description: How Passage compares to BungeeCord, Waterfall, Velocity, and Gate.
-outline: deep
+description: How Passage differs from BungeeCord, Velocity and Gate, and when to use which.
 sidebar:
     order: 2
 ---
 
-Passage aims to replace existing proxy solutions like [Velocity](https://github.com/PaperMC/Velocity), [Gate](https://gate.minekube.com/), [Waterfall](https://github.com/PaperMC/Waterfall), and [BungeeCord](https://github.com/SpigotMC/BungeeCord). We're convinced that Passage is the ideal way to connect modern Minecraft networks to the internet and that there are many advantages in using Passage over conventional Minecraft network proxies.
+[BungeeCord](https://github.com/SpigotMC/BungeeCord), [Velocity](https://papermc.io/software/velocity) and [Gate](https://gate.minekube.com/) are proxies. They keep a connection to every player and relay everything between them and the server. Passage only takes part in the login. Almost every difference follows from that.
 
-In this document, we've summarized the biggest pros and some things you may want to consider when using Passage.
+We develop Passage, so take our view with a grain of salt. We tried to be fair to the others.
 
-:::caution
-This comparison may be biased, but we've done our best to give you an accurate overview of the pros and cons of choosing Passage versus choosing any conventional proxy software.
-:::
+## At a glance
 
-## Quick Comparison
+| | Passage | BungeeCord | Velocity | Gate |
+|---|---|---|---|---|
+| Stays connected while people play | No | Yes | Yes | Yes |
+| A restart disconnects players | No | Yes | Yes | Yes |
+| Oldest supported client | 1.20.5 | 1.8 | 1.7.2 | 1.7.2 |
+| Moves players between servers | By transfer, started by your servers | Yes | Yes | Yes |
+| Sends players to a fallback server | No | Yes | Yes | Yes |
+| Servers can stay private | No | Yes | Yes | Yes |
+| Extensible with | gRPC services in any language | Java plugins | Java plugins | Go code, HTTP and gRPC API |
+| Written in | Rust | Java | Java | Go |
 
-| Feature | BungeeCord | Waterfall | Velocity | Gate | Passage |
-|---------|------------|-----------|----------|------|---------|
-| **Performance** |
-| Resource efficient | ❌ | ✅ | ✅✅ | ✅✅✅ | ✅✅✅✅ |
-| Native binary | ❌ (JVM) | ❌ (JVM) | ❌ (JVM) | ✅ (Go) | ✅ (Rust) |
-| Stateless (zero memory per player) | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Packet transcoding | ✅ (slow) | ✅ (slow) | ✅ (fast) | ✅ (fast) | ❌ (none!) |
-| **Scalability** |
-| Horizontal scaling | ⚠️ Complex | ⚠️ Complex | ⚠️ Complex | ✅ Good | ✅✅ Trivial |
-| Stateless | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Zero-downtime deploys | ❌ | ❌ | ❌ | ❌ | ✅ |
-| **Features** |
-| Plugins/extensions | ✅ | ✅ | ✅ | ❌ | ❌ |
-| Secure player forwarding | ❌ | ❌ | ✅ | ✅ | ✅ |
-| Mojang chat signing | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited | ✅ Full |
-| Resource pack handling | ✅ | ✅ | ✅ | ✅ | N/A |
-| **Version Support** |
-| Latest Minecraft version | ⚠️ After update | ⚠️ After update | ✅ Usually | ✅ Fast | ✅✅ Always |
-| Protocol independence | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Multi-version support | ✅ | ✅ | ✅ | ✅ | ⚠️ 1.20.5+ only |
-| **Development** |
-| Actively maintained | ❓ | ❌ | ✅ | ✅ | ✅ |
-| Modern codebase | ❌ | ❌ | ✅ | ✅ | ✅ |
-| Open source | ✅ | ✅ | ✅ | ✅ | ✅ |
+Waterfall, a fork of BungeeCord, is no longer maintained. Its developers recommend Velocity.
 
-:::note[Resource Pack Handling]
-Resource packs are marked N/A for Passage because they are handled by the backend game server directly — not the proxy. Since Passage transfers players to backends immediately, the backend server manages resource pack delivery as it would in a standard direct connection. This is actually simpler: your game servers control their own resource packs without any proxy configuration.
-:::
+## What is different
 
-## Key Advantages of Passage
+### Restarts and updates
 
-### 1. Performance
-
-**No Packet Transcoding**
-
-Traditional proxies must decode, modify, and re-encode every packet that passes through them. This adds latency and requires CPU resources.
-
-Passage only handles:
-- Initial handshake
-- Authentication
-- Configuration
-- Transfer
-
-After transfer, packets flow directly from player to backend server.
-
-**Memory Efficiency**
-
-Traditional proxies must maintain state for each connected player, consuming memory proportional to the player count. After transfer, Passage has **zero memory** per connected player since it's completely stateless.
-
-**Native Performance**
-
-- Written in Rust, compiled to native code
-- No garbage collection pauses
-- Minimal runtime overhead
-- Optimized for modern CPUs
-
-### 2. Scalability
-
-**Truly Stateless**
-
-Passage doesn't maintain any player state after transfer:
-- No session data to synchronize
-- No coordination between instances
-- Instant recovery from restarts
-- No single point of failure
-
-**Horizontal Scaling**
-
-import {Tabs, TabItem} from '@astrojs/starlight/components';
-
-<Tabs>
-    <TabItem label="Passage">
-        <ul>
-            <li>Just add more instances</li>
-            <li>No shared state needed</li>
-            <li>Standard load balancer (DNS, HAProxy, K8s Service)</li>
-            <li>Independent operation</li>
-            <li>Linear scaling</li>
-            <li>Rolling updates don't disconnect players</li>
-            <li>Players are on backend servers, not Passage</li>
-            <li>Update Passage anytime without player impact</li>
-            <li>No session migration needed</li>
-        </ul>
-    </TabItem>
-    <TabItem label="Traditional Proxies">
-        <ul>
-            <li>Complex multi-proxy setup</li>
-            <li>Shared state database required</li>
-            <li>Complex player routing</li>
-            <li>Cross-proxy messaging</li>
-            <li>Plugin data synchronization</li>
-        </ul>
-    </TabItem>
-</Tabs>
-
-### 3. Version Independence
-
-**No Updates Required**
-
-Traditional proxies must be updated for each Minecraft version because they parse and modify packets. If a new packet type is added, the proxy needs to understand it.
-
-Passage only handles the login/configuration phase, which is stable. New gameplay packets don't affect Passage at all.
-
-**Day-One Support**
-
-When Minecraft 1.22 releases:
-- BungeeCord/Waterfall: Wait for update (weeks/months)
-- Velocity: Wait for update (days/weeks)
-- Gate: Wait for update (days)
-- **Passage: Works immediately** ✅
-
-### 4. Chat Signing Support
-
-Traditional proxies must intercept and modify chat messages, which breaks Mojang's cryptographic chat signing.
-
-**Problems with broken chat signing:**
-- Chat reporting doesn't work correctly
-- Message authenticity can't be verified
-- Moderated content may not be enforceable
-- Complex workarounds needed
-
-**Passage preserves chat signing:**
-- Messages flow directly from player to backend
-- Cryptographic signatures intact
-- Full chat reporting support
-- Compliant with Mojang's vision
-
-### 5. Reliability
-
-**Restart Impact**
-```mermaid
-sequenceDiagram
-participant Player as Player
-participant Proxy as Traditional Proxy
-participant Backend as Backend Server
-
-    Player->>Proxy: Gameplay traffic
-    Proxy->>Backend: Forwarded gameplay traffic
-
-    Note over Proxy: Proxy restarts
-
-    Proxy--xPlayer: Connection closed
-    Proxy--xBackend: Backend connection closed
-
-    Note over Player: Player must reconnect
-```
+A proxy holds the connection of every player. When it stops, everyone is disconnected.
 
 ```mermaid
-sequenceDiagram
-participant Player as Player
-participant Passage
-participant Backend as Backend Server
-
-    Player->>Passage: Login, authentication, routing
-    Passage-->>Player: Transfer packet
-    Passage->>Passage: Close connection
-
-    Player->>Backend: Direct gameplay connection
-
-    Note over Passage: Passage restarts
-
-    Note over Player,Backend: Existing gameplay connection is unaffected
+flowchart LR
+    A[Player] <-->|all traffic| P[Proxy] <-->|all traffic| S[Server]
 ```
-**Operational Architecture**
+
+Passage is out of the picture once the transfer is complete. You can update, reconfigure or replace it at any time. Only players who are logging in at that moment have to try again.
+
 ```mermaid
-flowchart TB
-subgraph Traditional["Traditional Proxy Architecture"]
-direction TB
-
-        C1[Player] --> P1[Proxy instance]
-        P1 --> B1[Backend server]
-
-        P1 --> State1[Per-player connection state]
-        P1 --> Plugins[Proxy plugins]
-        P1 --> Sessions[Session / routing data]
-        P1 --> Sync[Cross-proxy synchronization]
-
-        State1 -. required while player is online .-> P1
-        Plugins -. may affect gameplay traffic .-> P1
-        Sessions -. shared for scaling .-> P1
-        Sync -. needed across instances .-> P1
-    end
-
-    subgraph PassageArch["Passage Architecture"]
-        direction TB
-
-        C2[Player] --> P2[Passage]
-        P2 --> Auth[Authenticate]
-        P2 --> Discover[Discover target]
-        P2 --> Select[Select backend]
-        P2 --> Transfer[Send transfer packet]
-        Transfer --> B2[Backend server]
-
-        C2 -. gameplay traffic .-> B2
-        P2 -. no player state after transfer .- State2[No persistent player state]
-    end
+flowchart LR
+    A[Player] -->|login only| P[Passage]:::passage
+    A <-->|all traffic| S[Server]
 ```
-Fewer runtime dependencies mean fewer failure modes, and because Passage is not in the gameplay path after transfer, restarting or replacing a Passage instance does not disconnect players.
 
-## Trade-offs and Considerations
+### Load
 
-### Minimum Minecraft Version
+The work of a proxy grows with the number of players who are online. That of Passage grows with the number of players who join. The rest of the time, it has nothing to do.
 
-**Limitation:** Requires Minecraft 1.20.5+ (when transfer packet was added)
+### New Minecraft versions
 
-**Impact:**
-- Can't support older clients (1.20.4 and below)
-- Mod packs on older versions won't work
-- Legacy servers need updates
+A proxy has to understand many of the packets that it relays, so most Minecraft releases need an update. Passage only knows the packets of the login. These change less often. It does happen, though: Passage needed updates for 26.3 and 26.4. Your servers can receive new versions independently of each other, and Passage needs an update only if the login is affected.
 
-**Workaround:** Keep a traditional proxy for legacy support while migrating.
+### Several instances
 
-### No Plugin System
+With several proxies, someone on proxy A does not see who is on proxy B. Networks solve this with a shared database and plugins such as RedisBungee. Instances of Passage have nothing to share, because they do not know who is online. That also means that Passage cannot tell you. The number of players in the server list has to come from [a source of your own](/adapters/status/).
 
-**Limitation:** Passage doesn't have plugins like Velocity or BungeeCord
+### Switching servers
 
-**Why:** Stateless design means there's no persistent context for plugins to hook into
+With a proxy, `/server` moves players within a second. With Passage, a server sends its players away itself, with the built-in command `/transfer` or from a plugin. The client then logs in anew and shows a loading screen.
 
-**Alternative:** Use gRPC adapters for custom logic
-- More powerful than plugins
-- Any programming language
-- Separate services, better architecture
-- Proper APIs instead of event hooks
+Proxies can send transfers as well, for example to move players to another proxy before a restart. They still relay all of the traffic in between.
 
-### Learning Curve
+### Exposure
 
-**Different paradigm:**
-- Not a drop-in replacement
-- Requires understanding transfer-based architecture
-- New configuration approach
-- Different deployment patterns
+Behind a proxy, your servers can be invisible. With Passage, their addresses are public, and each of them needs protection against attacks. Bans and whitelists have to be enforced on the servers too, because players can connect to them directly.
 
-**Mitigation:**
-- Comprehensive documentation
-- Example configurations
-- Active community support
-- Migration guides
+## When to use Passage
 
-## When to Use Passage
+**Passage suits you if**
 
-### ✅ Great Fit
+- all of your players use 1.20.5 or newer,
+- you want to update your network without disconnecting anyone,
+- your servers can have public addresses,
+- and you do not depend on proxy plugins, or are ready to replace them.
 
-- **New networks** starting with Minecraft 1.20.5+
-- **Cloud-native deployments** on Kubernetes
-- **High-scale networks** needing horizontal scaling
-- **Performance-critical** applications
-- **Modern architectures** embracing microservices
-- **Networks prioritizing chat signing** and authenticity
+It works especially well with [Agones](/setup/kubernetes/#agones), which starts game servers on Kubernetes when they are needed.
 
-### ⚠️ Consider Carefully
+**A proxy suits you better if**
 
-- **Mixed version networks** with pre-1.20.5 clients
-- **Heavy plugin users** relying on proxy plugins
-- **Legacy migrations** with tight timelines
-- **Small networks** where simplicity matters more than performance
+- players with older clients should be able to join,
+- you rely on plugins that need to know all players, for example for global chat or parties,
+- players switch between servers all the time and should not see a loading screen,
+- your servers must not have public addresses,
+- or players without a Minecraft account should be able to join.
 
-### ❌ Not Recommended
+You can also combine them. Passage can [send players to a proxy](/setup/examples/#in-front-of-a-proxy), which then handles everything else. With several proxies, you can update them one by one.
 
-- **Offline mode networks** — the `disabled` and `fixed` [authentication adapters](/adapters/authentication/) exist for local development and testing, but Passage is designed around verified Mojang identities and the signed authentication cookie, neither of which is meaningful without online mode
-- **Pre-1.20.5 only** networks
-- **Critical proxy plugin dependencies** that can't be replaced
-
-## Migration Path
-
-### From BungeeCord/Waterfall
-
-1. Update all backend servers to 1.20.5+
-2. Identify required proxy plugins
-3. Implement alternatives (gRPC adapters or backend plugins)
-4. Deploy Passage alongside existing proxy
-5. Gradually migrate domains/players
-6. Decommission old proxy
-
-### From Velocity
-
-1. Similar to BungeeCord migration
-2. Easier: modern codebase, similar concepts
-3. Forwarding mode configuration transfers well
-4. Plugin ecosystem smaller, easier to replace
-
-### From Gate
-
-1. Conceptually similar (lightweight, performant)
-2. Both written in native languages
-3. Similar operational patterns
-
-## Key Performance Differences
-
-Passage's architecture provides distinct performance characteristics:
-
-- **Connection latency**: Primarily limited by Mojang authentication API (~200-500ms). Cookie-based auth significantly reduces this for returning players.
-- **Memory usage**: Stateless design means zero memory per connected player after transfer, unlike traditional proxies that maintain per-player state.
-- **CPU efficiency**: No packet transcoding overhead means lower CPU usage compared to traditional proxies.
-- **Throughput**: Native Rust implementation with async I/O provides high connection handling capacity.
-
-## Summary
-
-### Advantages of Passage
-
-- ✅ **Performance**: Native code, no packet transcoding, minimal overhead
-- ✅ **Scalability**: Stateless, horizontal scaling, zero-downtime deploys
-- ✅ **Reliability**: No single point of failure, instant recovery
-- ✅ **Simplicity**: Clean architecture, fewer components
-- ✅ **Version independence**: Always works with new Minecraft versions
-- ✅ **Chat signing**: Full support out of the box
-- ✅ **Resource efficiency**: Minimal memory and CPU usage
-- ✅ **Modern codebase**: Rust, well-tested, actively maintained
-- ✅ **Cloud-native**: Perfect for Kubernetes and auto-scaling
-- ✅ **Observability**: Built-in OpenTelemetry support
-
-### Advantages of Traditional Proxies
-
-- ✅ **Plugin ecosystem**: Rich plugins for many use cases
-- ✅ **Version support**: Works with pre-1.20.5 Minecraft
-- ✅ **Maturity**: Battle-tested over many years
-- ✅ **Documentation**: Extensive community knowledge
-- ✅ **Drop-in replacement**: Easy migration between proxy types
-- ✅ **Offline mode**: Supported (if needed)
-
-## Conclusion
-
-Passage represents a paradigm shift in Minecraft network architecture. By leveraging the transfer packet and embracing stateless design, it achieves superior performance, scalability, and reliability compared to traditional proxies.
-
-The trade-off is a minimum Minecraft version requirement and lack of a plugin system. For modern networks willing to embrace this new approach, Passage offers significant advantages.
-
-**Recommendation:**
-- New networks (1.20.5+): **Use Passage**
-- Existing networks: **Evaluate based on requirements**
-- Legacy support needed: **Use hybrid approach**
+If you have decided, [this guide](/setup/migration/) takes you from a proxy to Passage.

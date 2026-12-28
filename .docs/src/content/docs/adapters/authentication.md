@@ -1,141 +1,98 @@
 ---
 title: Authentication Adapter
-description: Configure how Passage authenticates connecting players.
+description: Configure how Passage verifies who is connecting.
 sidebar:
-    order: 3
+    order: 2
 ---
 
-The authentication adapter verifies player identity before routing them to a backend server. Each [route](/reference/configuration/#routes) can use a different authentication method.
+The authentication adapter decides whether a player really is who their client claims. It runs on every login, unless the player arrives by transfer with a valid [authentication cookie](/advanced/cookies/#authentication-cookie).
 
-## Mojang Adapter (Default)
+## Mojang (default)
 
-Validates players against the official Mojang/Microsoft session servers. This is the standard Minecraft authentication flow and the recommended choice for production deployments.
+Asks Mojang's session server, just like a server in online mode does. Use it for every public network. Since it is the default, you can leave the `authentication` section out.
 
 ```yaml
-# config/config.yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   authentication:
     type: mojang
-    server_id: ""
 ```
 
-### How It Works
+1. Passage and the client agree on an encryption key.
+2. The client tells Mojang that it is joining this very connection.
+3. Passage asks Mojang whether that is true and receives the player's UUID, name and skin.
 
-1. Passage sends an **Encryption Request** with a generated RSA public key
-2. The client authenticates with Mojang's session servers using the shared secret
-3. Passage verifies the session via `GET https://sessionserver.mojang.com/session/minecraft/hasJoined`
-4. The player's profile (UUID, name, skin) is received
-
-### Fields
+If Mojang does not confirm the player or cannot be reached, the player reads [`disconnect_unauthenticated`](/advanced/localization/#disconnect_unauthenticated). The [security page](/overview/security/#how-a-login-works) explains the exchange in detail.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server_id` | string | `""` | Server ID passed to Mojang. Usually left empty. |
+| `server_id` | string | `""` | Part of the hash sent to Mojang, up to 20 characters. There is no need to set it |
 
-:::tip[When to Use]
-Use `mojang` authentication for all production networks. It ensures only legitimate Minecraft accounts can connect.
+:::caution[Keep `server_id` empty up to 2.0.0-rc8]
+These versions do not announce the value to the client. With anything but an empty string, the hashes differ and clients up to 26.3 cannot log in.
 :::
 
----
+## Disabled
 
-## Disabled Adapter
-
-Skips authentication entirely and uses the client reported identity.
+Believes whatever the client says. The connection is still encrypted, but nobody checks the name or the UUID.
 
 ```yaml
 routes:
-- hostname: "test.example.net"
+- hostname: '^test\.example\.net$'
   authentication:
     type: disabled
 ```
 
-:::caution[Security Warning]
-Never use `disabled` authentication in production. Without authentication, anyone can connect with any username and UUID. This is intended only for local development and testing.
+:::danger[Anyone can join as anyone]
+Use this only for local development. Never combine it with an [`auth_secret`](/reference/configuration/#auth_secret) that a public route or a backend server also uses: Passage signs cookies for these unverified players too, and everything that trusts the secret accepts them.
 :::
 
----
+## Fixed
 
-## Fixed Adapter
-
-Uses a hardcoded player profile for all connections. Useful for testing and development environments where you want a consistent identity.
+Turns every player into the same one. Useful for automated tests.
 
 ```yaml
 routes:
-- hostname: "dev.example.net"
+- hostname: '^dev\.example\.net$'
   authentication:
     type: fixed
     profile:
       id: "069a79f4-44e9-4726-a5be-fca90e38aaf5"
-      name: "Steve"
-      properties:
-      - name: "textures"
-        value: "base64_encoded_texture_data"
-        signature: "base64_encoded_signature"
+      name: "Notch"
 ```
-
-### Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `profile` | object (optional) | `null` | The fixed Minecraft profile to use for all connections. |
-| `profile.id` | string (UUID) | *required* | The unique profile UUID. |
-| `profile.name` | string | *required* | The player's username. |
-| `profile.properties` | array | `[]` | Profile properties (e.g., textures). |
-| `profile.profileActions` | array | `[]` | Pending moderation actions. |
+| `profile` | object | *none* | The profile everyone gets. Without it, every player is rejected with the message `no_profile` |
+| `profile.id` | UUID | *required* | UUID of the player |
+| `profile.name` | string | *required* | Name of the player |
+| `profile.properties` | array | `[]` | Skin and cape, each with `name`, `value` and an optional `signature` |
+| `profile.profileActions` | array | `[]` | Mojang's moderation flags for the account |
 
----
+The warning about `disabled` applies here as well.
 
-## gRPC Adapter
+## gRPC
 
-Delegates authentication to an external gRPC service for custom validation logic. This allows you to implement custom authentication systems, additional verification steps, or integration with your own account systems.
+Lets your own service decide, for example to check a ban list or your own account system.
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   authentication:
     type: grpc
     address: "http://auth-service:50051"
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `address` | string | `""` | The gRPC service endpoint URL. |
+| `address` | string | *required* | URL of the service, including `http://` |
 
-### gRPC Service Definition
+The service implements [`Authentication`](/reference/grpc-protocol/#authentication-service-authenticationproto). It answers with a profile to let the player in, or with a [message key](/advanced/localization/#custom-messages) to turn them away.
 
-The service must implement the `Authentication` service from `authentication.proto`:
+:::caution[Your service replaces the Mojang check]
+The name and UUID in the request are what the client claims. If your service does not ask the session server itself, nobody does. The [guide to custom adapters](/advanced/grpc-adapters/#authenticate-players) shows how to verify a player. To run extra checks *after* Mojang has confirmed the player, keep `mojang` and add a [gRPC action](/adapters/discovery-actions/#grpc-action) instead.
+:::
 
-```protobuf
-service Authentication {
-    rpc Authenticate(AuthenticationRequest) returns (AuthenticationResponse);
-}
-```
+## Let only some players in
 
-The `AuthenticationRequest` includes:
-- `client` (`ClientInfo`): Client and server address, protocol version
-- `player` (`PlayerInfo`): Player name and UUID
-- `shared_secret` (bytes): The decrypted shared secret (clients up to 26.3, empty from 26.4 on)
-- `encoded_public` (bytes): The encoded RSA public key (clients up to 26.3, empty from 26.4 on)
-- `server_hash` (string): The `serverId` the client posted to the session server (clients from 26.4
-  on, empty before; older clients' hash is computed from the two fields above)
-
-The `AuthenticationResponse` uses a `oneof` field:
-- Return a `Profile` to allow the connection with a specific identity
-- Return a `key` (string) to reject the connection with a localization key
-
-See the [gRPC Protocol Reference](/reference/grpc-protocol/) for full message definitions and the [Custom gRPC Adapters](/advanced/grpc-adapters/) guide for implementation examples.
-
----
-
-## Choosing an Authentication Method
-
-| Use Case | Recommended Type |
-|----------|-----------------|
-| Production network | `mojang` |
-| Local development | `disabled` or `fixed` |
-| Testing with consistent identity | `fixed` |
-| Custom account system | `grpc` |
-| Whitelisted/closed beta | `grpc` (with your own verification) |
+A whitelist is not a matter of authentication. Keep `mojang`, so that names and UUIDs can be trusted, and add a [player allow filter](/adapters/discovery-actions/#player-allow-filter) to the route.

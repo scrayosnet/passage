@@ -1,71 +1,74 @@
 ---
 title: Status Adapter
-description: Configure how Passage responds to server list pings.
+description: Configure what players see in the server list.
 sidebar:
     order: 1
 ---
 
-The status adapter controls what players see in the Minecraft server list -- the MOTD, player count, version, and favicon. Each [route](/reference/configuration/#routes) can use a different status adapter.
+The status adapter answers the ping of the server list: the message of the day, the player count, the version and the icon. It never decides who may join.
 
-## Fixed Adapter (Default)
+## Fixed (default)
 
-Returns a static, preconfigured status response.
+A status written down in the configuration.
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   status:
     type: fixed
-    name: "My Network"
-    description: "\"Welcome to our server!\""
+    name: "1.20.5+"
+    description: '{"text":"Welcome to Example Network","color":"gold"}'
     favicon: "data:image/png;base64,..."
-    enforces_secure_chat: true
-    preferred_version: 778
-    min_version: 766
-    max_version: 1000
 ```
-
-### Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | `"Passage"` | Server name displayed in the version field |
-| `description` | string | `"\"Minecraft Server Transfer Router\""` | MOTD as a JSON text component |
-| `favicon` | string | *(built-in icon)* | Base64-encoded 64x64 PNG (`data:image/png;base64,...`) |
-| `enforces_secure_chat` | bool | `true` | Whether the server enforces secure chat |
-| `preferred_version` | integer | `778` | Protocol version shown in the server list |
-| `min_version` | integer | `0` | Lowest protocol version reported as compatible |
-| `max_version` | integer | `1000` | Highest protocol version reported as compatible |
+| `name` | string | `"Passage"` | Version label. Players see it if their version is not compatible, and it is the `{preferred}` version in the [message for outdated clients](/advanced/localization/#disconnect_unsupported) |
+| `description` | string | `"\"Minecraft Server Transfer Router\""` | Message of the day, as a [JSON text component](#message-of-the-day) |
+| `favicon` | string | Passage logo | 64×64 PNG as a data URI |
+| `enforces_secure_chat` | boolean | `true` | Tells the client that the server requires signed chat |
+| `preferred_version` | integer | `778` | [Protocol version](#protocol-versions) reported to clients outside of the range below |
+| `min_version` | integer | `0` | Lowest compatible protocol version |
+| `max_version` | integer | `1000` | Highest compatible protocol version |
 
-### MOTD Formatting
+The fixed adapter cannot show player counts. Use `http` or `grpc` for that.
 
-The `description` field uses Minecraft's JSON text component format:
+### Message of the day
+
+`description` is a string that contains JSON. Single quotes around it save you from escaping:
 
 ```yaml
-# Simple text
-description: "\"Welcome!\""
-
-# Colored text
-description: '{"text":"Welcome!","color":"gold"}'
-
-# Multi-line with formatting
-description: '{"text":"","extra":[{"text":"My Network\n","color":"gold","bold":true},{"text":"Join now!","color":"gray"}]}'
+# Plain text. The inner quotes are part of the JSON.
+description: '"Welcome!"'
 ```
 
-### Favicon
+```yaml
+# Two lines with colors
+description: '{"text":"","extra":[{"text":"Example Network\n","color":"gold","bold":true},{"text":"Season 4 is live","color":"gray"}]}'
+```
 
-Generate a favicon from a 64x64 PNG image:
+:::caution
+If the text is not valid JSON, Passage starts anyway and shows no message at all. `description: "Welcome!"` is such a case, because the inner quotes are missing.
+:::
+
+### Icon
+
+Turn a 64×64 PNG into a value for `favicon`:
 
 ```bash
-echo -n "data:image/png;base64,$(base64 -w 0 server-icon.png)"
+echo "data:image/png;base64,$(base64 < server-icon.png | tr -d '\n')"
 ```
 
-### Protocol Versions
+:::caution[Keep it below about 20 KB]
+Minecraft does not accept a status of more than 32,767 characters, and the icon takes up most of it. Passage does not send a longer one, so your server appears offline. Up to 2.0.0-rc8, the status also has to fit into [`max_packet_length`](/reference/configuration/#max_packet_length), or your server appears offline. There, keep the icon below 7 KB or raise the limit.
+:::
 
-Some reference points:
+### Protocol versions
 
-| Version | Protocol |
-|---------|----------|
+A client whose protocol version lies between `min_version` and `max_version` sees the server as compatible. Any other client is told `preferred_version` and sees `name` in red. If you change the range, set `preferred_version` to a version within it. Otherwise clients that happen to have version `778` still look compatible. Either way the player can still try to join: these fields only affect the server list.
+
+| Minecraft | Protocol |
+|-----------|----------|
 | 26.4 | `778` |
 | 26.3 | `777` |
 | 26.2 | `776` |
@@ -77,115 +80,64 @@ Some reference points:
 | 1.21 | `767` |
 | 1.20.5 | `766` |
 
-`766` (1.20.5) is the lowest version that supports the transfer packet. See the
-[protocol version list](https://minecraft.wiki/w/Java_Edition_protocol/Protocol_version_numbers) on the
-Minecraft Wiki for the current, complete table.
+The [Minecraft Wiki](https://minecraft.wiki/w/Protocol_version) has the full list. Passage itself needs at least `766`, the first version with the transfer packet, and turns older clients away at login.
 
-:::note[These fields only affect the server list]
-`min_version` and `max_version` do **not** reject logins. If the client's protocol version falls inside
-`[min_version, max_version]`, Passage echoes the client's own version back so the server list shows the
-server as compatible; otherwise it reports `preferred_version`, which makes the client display
-"Outdated client!" or "Outdated server!". A player can still attempt to log in either way.
+## HTTP
 
-The only login that Passage itself rejects on version grounds is one below protocol `766`, which cannot
-reach the configuration phase at all. Those clients receive the
-[`disconnect_unsupported`](/advanced/localization/#disconnect_unsupported) message, whose `{preferred}`
-parameter is filled with this adapter's `name`. Set `name` to the version you want those players to
-install (e.g. `"26.4"`) if you rely on that message.
-:::
-
----
-
-## HTTP Adapter
-
-Fetches status from an HTTP endpoint. Responses are cached to avoid hitting the endpoint on every server list ping.
+Fetches the status from a web service, for example to show how many players are online across all of your servers.
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   status:
     type: http
-    address: "https://api.example.com/minecraft/status"
-    cache_duration: 60
+    address: "https://api.example.net/minecraft/status"
+    cache_duration: 30
 ```
-
-### Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `address` | string | `"http://localhost:8080"` | HTTP endpoint URL |
-| `cache_duration` | integer | `60` | Cache duration in seconds |
+| `address` | string | `"http://localhost:8080"` | URL that answers a GET request |
+| `cache_duration` | integer | `60` | Seconds between two requests. Has to be greater than 0 |
 
-### Endpoint Requirements
+Passage polls the URL in the background and answers every ping from memory, so a slow service never slows down the server list. If a request fails, the last good status stays and a warning is logged. If there has not been a good one yet, the status is empty.
 
-The endpoint must accept a GET request and return JSON matching the Minecraft status response format:
+### Response
 
 ```json
 {
-  "version": {"name": "My Network", "protocol": 778},
-  "players": {"online": 42, "max": 100, "sample": []},
+  "version": { "name": "1.20.5+", "protocol": 778 },
+  "players": { "online": 42, "max": 100, "sample": [] },
   "description": "{\"text\":\"Welcome!\",\"color\":\"gold\"}",
   "favicon": "data:image/png;base64,...",
   "enforcesSecureChat": true
 }
 ```
 
+`version.protocol` and `description` are required, although `description` may be `null`. If you send `players`, it needs `online` and `max`. Everything else may be left out.
+
 :::caution[`description` is a string, not an object]
-Passage expects `description` to be a JSON **string** whose content is the text component -- exactly like the
-`description` field in the configuration file. Returning a nested object (`"description": {"text": "..."}`)
-fails to deserialize and the ping is answered with an error.
+As in the configuration, the text component is JSON inside of a string. A nested object such as `"description": {"text": "..."}` makes the whole response invalid.
 :::
 
-Only `version` is required. `players`, `description`, `favicon` and `enforcesSecureChat` may be omitted or `null`.
-
-:::tip
-The HTTP adapter is great for status pages that aggregate player counts across your backend servers or show dynamic information. Set `cache_duration` to at least 10-30 seconds to avoid overloading your status endpoint.
+:::caution[Only one version looks compatible]
+Every client gets the same `version.protocol`. Those with a different version see your version label in red, although they can still join. If your network accepts several versions, use [gRPC](#grpc), which can answer each client with its own.
 :::
 
----
+## gRPC
 
-## gRPC Adapter
-
-Delegates status generation to an external gRPC service for full control over the response.
+Asks your own service on every ping. Use it if the answer depends on who is asking, for example on the client's version or address.
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   status:
     type: grpc
     address: "http://status-service:50051"
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `address` | string | `""` | The gRPC service endpoint URL |
+| `address` | string | *required* | URL of the service, including `http://` |
 
-### gRPC Service Definition
-
-The service must implement the `Status` service from `status.proto`:
-
-```protobuf
-service Status {
-    rpc GetStatus(StatusRequest) returns (StatusResponse);
-}
-```
-
-The `StatusRequest` includes:
-- `client_address` (Address): The client's network address
-- `server_address` (Address): The address the client connected to
-- `protocol` (uint64): The client's Minecraft protocol version
-- `server_address_query` (string): The query a 26.4 client may append to the server address, empty if none
-
-See the [gRPC Protocol Reference](/reference/grpc-protocol/) for full message definitions and the [Custom gRPC Adapters](/advanced/grpc-adapters/) guide for implementation examples.
-
----
-
-## Choosing a Status Adapter
-
-| Use Case | Recommended Type |
-|----------|--------------------|
-| Static server with fixed MOTD | `fixed` |
-| Dynamic player count or rotating MOTD | `http` |
-| Complex logic (per-player status, A/B testing) | `grpc` |
+The service implements [`Status`](/reference/grpc-protocol/#status-service-statusproto). Answers are not cached, so keep it fast. The [guide to custom adapters](/advanced/grpc-adapters/) contains a complete status service.

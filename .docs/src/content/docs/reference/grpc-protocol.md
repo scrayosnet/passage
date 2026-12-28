@@ -1,25 +1,25 @@
 ---
 title: gRPC Protocol Reference
-description: Complete reference for Passage gRPC adapter protocol definitions.
+description: Every service and message that custom gRPC adapters use.
+sidebar:
+    order: 2
 ---
 
-Complete reference for the gRPC protocol used by Passage's custom adapters. All services are defined in the `scrayosnet.passage.adapter` package.
+This page lists every service and message that [custom gRPC adapters](/advanced/grpc-adapters/) use. If you are writing your first one, start with that guide.
 
-For implementation examples, see [Custom gRPC Adapters](/advanced/grpc-adapters/).
-
-## Proto Files
+All definitions belong to the package `scrayosnet.passage.adapter`. You find the files [in the repository](https://github.com/scrayosnet/passage/tree/main/passage-adapters/grpc/proto/adapter):
 
 ```
-passage-adapters/grpc/proto/adapter/
+proto/adapter/
 ├── adapter.proto           # Common types
 ├── status.proto            # Status service
 ├── authentication.proto    # Authentication service
 ├── discovery.proto         # Discovery service
-├── discovery_action.proto  # Discovery Action service
+├── discovery_action.proto  # DiscoveryAction service
 └── localization.proto      # Localization service
 ```
 
-## Services Overview
+## Services
 
 | Service | RPC | Request | Response | Config `type` |
 |---------|-----|---------|----------|---------------|
@@ -29,11 +29,9 @@ passage-adapters/grpc/proto/adapter/
 | `DiscoveryAction` | `Apply` | `ApplyRequest` | `ApplyResponse` | `grpc` (in `discovery.actions`) |
 | `Localization` | `Localize` | `LocalizationRequest` | `LocalizationResponse` | `grpc` (in `localization`) |
 
----
-
 ## Common Types (`adapter.proto`)
 
-These types are shared across all services.
+Several services share these types.
 
 ### `Address`
 
@@ -46,14 +44,15 @@ message Address {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `hostname` | string | Hostname or IP address |
+| `hostname` | string | IP address or hostname, see below |
 | `port` | uint32 | Port number |
 
----
+- In a request, `client_address` contains an IP address, and `server_address` the hostname that the client connected to.
+- In a [`Target`](#target) that you return, it has to be an IP address. Hostnames are not accepted. IPv6 works with and without brackets. Up to 2.0.0-rc8, it needs them, as in `[2001:db8::1]`, but the targets that Passage sends to an action lack them.
 
 ### `Target`
 
-Represents a backend Minecraft server.
+A server that a player can be sent to.
 
 ```protobuf
 message Target {
@@ -66,12 +65,12 @@ message Target {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `identifier` | string | Unique name for the server |
-| `address` | Address | Network address |
-| `meta` | repeated MetaEntry | Key-value metadata pairs |
-| `priority` | uint32 | Priority for ordering (lower = higher priority) |
+| `identifier` | string | Unique name of the server |
+| `address` | Address | IP address and port that the player's client connects to |
+| `meta` | repeated MetaEntry | Values that [actions](/adapters/discovery-actions/) can use |
+| `priority` | uint32 | Lower comes first in `player_fill_strategy`, from 0 to 65535 |
 
----
+Passage sends the player to the first target in the list and does not look at `priority` itself. Return the targets in order of preference. A single target with an invalid address makes the whole response invalid.
 
 ### `MetaEntry`
 
@@ -87,11 +86,9 @@ message MetaEntry {
 | `key` | string | Metadata key (e.g., `"type"`, `"players"`) |
 | `value` | string | Metadata value (always a string) |
 
----
-
 ### `ClientInfo`
 
-Client connection information, passed to Discovery, DiscoveryAction, and Authentication services.
+Describes the connection of the client.
 
 ```protobuf
 message ClientInfo {
@@ -104,16 +101,14 @@ message ClientInfo {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `client_address` | Address | The connecting client's address |
+| `client_address` | Address | IP address and port of the client |
 | `server_address` | Address | The address the client connected to, without the query a 26.4 client may append |
-| `protocol_version` | uint64 | Minecraft protocol version number |
+| `protocol_version` | uint64 | [Protocol version](/adapters/status/#protocol-versions) of the client |
 | `server_address_query` | string | The query a 26.4 client may append to the address (`host?_o=...&_id=...`), after the `?` and as sent; empty if none |
-
----
 
 ### `PlayerInfo`
 
-Player identity information.
+Name and UUID of the player. In an `AuthenticationRequest`, this is only what the client claims. In an `ApplyRequest`, it has been verified by the route's authentication adapter.
 
 ```protobuf
 message PlayerInfo {
@@ -124,14 +119,12 @@ message PlayerInfo {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | Player's username |
-| `id` | string | Player's UUID (with hyphens) |
-
----
+| `name` | string | Name of the player |
+| `id` | string | UUID with hyphens |
 
 ### `Profile`
 
-Minecraft player profile, used in authentication responses.
+The identity that a player gets.
 
 ```protobuf
 message Profile {
@@ -144,12 +137,10 @@ message Profile {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | string | Player UUID |
-| `name` | string | Player username |
-| `properties` | repeated ProfileProperty | Profile properties (e.g., textures) |
-| `profile_actions` | repeated string | Pending moderation actions |
-
----
+| `id` | string | UUID, with or without hyphens |
+| `name` | string | Name |
+| `properties` | repeated ProfileProperty | Skin and cape |
+| `profile_actions` | repeated string | Moderation flags. Passage ignores them at the moment |
 
 ### `ProfileProperty`
 
@@ -167,11 +158,9 @@ message ProfileProperty {
 | `value` | string | Base64-encoded property value |
 | `signature` | string (optional) | Base64-encoded Mojang signature |
 
----
-
 ## Status Service (`status.proto`)
 
-Provides server list status information for Minecraft client pings.
+Answers the pings of the server list.
 
 ```protobuf
 service Status {
@@ -205,7 +194,7 @@ message StatusResponse {
 }
 ```
 
-If `status` is null, the connection is rejected.
+If `status` is not set, Passage sends an empty default status. Return a gRPC error to not answer at all, which makes the server appear offline.
 
 ### `StatusData`
 
@@ -221,10 +210,10 @@ message StatusData {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `version` | ProtocolVersion | Version and protocol info |
+| `version` | ProtocolVersion | Required |
 | `players` | Players (optional) | Player count and samples |
-| `description` | string (optional) | MOTD as JSON text component |
-| `favicon` | bytes (optional) | 64x64 PNG image data |
+| `description` | string (optional) | Message of the day. Has to be valid JSON, so plain text needs inner quotes: `"\"Welcome\""` |
+| `favicon` | bytes (optional) | The text `data:image/png;base64,...` with a 64×64 PNG. Raw image data makes the response invalid. The PNG has a [size limit](/adapters/status/#icon) |
 | `enforces_secure_chat` | bool (optional) | Whether secure chat is enforced |
 
 ### `ProtocolVersion`
@@ -238,8 +227,8 @@ message ProtocolVersion {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | Display name in server list (e.g., `"My Network"`) |
-| `protocol` | int32 | Protocol version number (e.g., `769` for 1.21.4) |
+| `name` | string | Version label, shown to incompatible clients and used as [`{preferred}`](/advanced/localization/#disconnect_unsupported) |
+| `protocol` | int32 | Protocol version. The server looks compatible to clients with exactly this version, so you usually send back the `protocol` of the request |
 
 ### `Players`
 
@@ -260,11 +249,11 @@ message PlayerEntry {
 }
 ```
 
-**Example response:**
+**Example:**
 ```json
 {
   "status": {
-    "version": {"name": "My Network", "protocol": 769},
+    "version": {"name": "1.20.5+", "protocol": 778},
     "players": {
       "online": 42, "max": 100,
       "samples": [{"name": "Steve", "id": "069a79f4-44e9-4726-a5be-fca90e38aaf5"}]
@@ -274,11 +263,9 @@ message PlayerEntry {
 }
 ```
 
----
-
 ## Authentication Service (`authentication.proto`)
 
-Verifies player identity using custom logic.
+Decides who a player is, and whether they may join. It is not asked if the player has a valid [authentication cookie](/advanced/cookies/#authentication-cookie).
 
 ```protobuf
 service Authentication {
@@ -301,7 +288,7 @@ message AuthenticationRequest {
 | Field | Type | Description |
 |-------|------|-------------|
 | `client` | ClientInfo | Client and server addresses, protocol version |
-| `player` | PlayerInfo | Player name and UUID |
+| `player` | PlayerInfo | Name and UUID that the client claims, not verified |
 | `shared_secret` | bytes | The decrypted shared secret from the client. Empty for 26.4+ clients. |
 | `encoded_public` | bytes | The encoded RSA public key. Empty for 26.4+ clients. |
 | `server_hash` | string | The `serverId` a 26.4+ client derived from the X25519 key exchange and posted to the session server. Empty for older clients, whose hash is computed from `shared_secret` and `encoded_public`. |
@@ -319,18 +306,14 @@ message AuthenticationResponse {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `profile` | Profile | Accept: the player's verified profile |
-| `key` | string | Reject: a localization key for the disconnect message |
+| `profile` | Profile | Lets the player in with this identity |
+| `key` | string | Turns the player away with this [message](/advanced/localization/#custom-messages) |
 
-Return exactly one of `profile` or `key`:
-- **`profile`**: Allows the connection with the given identity
-- **`key`**: Disconnects the player with the localized message for that key (e.g., `"disconnect_unauthenticated"`)
-
----
+Set exactly one of them. If none is set, the player is turned away with `disconnect_unauthenticated`.
 
 ## Discovery Service (`discovery.proto`)
 
-Discovers available backend servers.
+Returns the servers that players can be sent to.
 
 ```protobuf
 service Discovery {
@@ -358,22 +341,21 @@ message TargetsResponse {
 }
 ```
 
-Returns a list of available backend servers with metadata.
+An empty list leads to `disconnect_no_target`, unless a later action adds a target.
 
-**Example request/response:**
+**Example request:**
 ```json
-// Request
-{"client": {"client_address": {"hostname": "192.168.1.100", "port": 54321}, "server_address": {"hostname": "mc.example.net", "port": 25565}, "protocol_version": 769}}
-
-// Response
-{"targets": [{"identifier": "hub-1", "address": {"hostname": "10.0.1.10", "port": 25565}, "meta": [{"key": "players", "value": "15"}]}]}
+{"client": {"client_address": {"hostname": "198.51.100.7", "port": 54321}, "server_address": {"hostname": "mc.example.net", "port": 25565}, "protocol_version": 778}}
 ```
 
----
+**Example response:**
+```json
+{"targets": [{"identifier": "hub-1", "address": {"hostname": "203.0.113.10", "port": 25565}, "meta": [{"key": "players", "value": "15"}]}]}
+```
 
 ## Discovery Action Service (`discovery_action.proto`)
 
-Transforms the target list in the actions pipeline.
+Changes the list of targets for one player, or turns the player away.
 
 ```protobuf
 service DiscoveryAction {
@@ -393,9 +375,9 @@ message ApplyRequest {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `client` | ClientInfo | Client connection information |
-| `player` | PlayerInfo | Player name and UUID |
-| `targets` | repeated Target | Current target list to process |
+| `client` | ClientInfo | Connection of the client |
+| `player` | PlayerInfo | The authenticated player |
+| `targets` | repeated Target | Targets that are left at this point |
 
 ### `ApplyResponse`
 
@@ -414,18 +396,14 @@ message Targets {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `targets` | Targets | Accept: the modified target list |
-| `key` | string | Reject: a localization key for the disconnect message |
+| `targets` | Targets | Replaces the list. It may be filtered, sorted or completely new |
+| `key` | string | Turns the player away with this [message](/advanced/localization/#custom-messages) |
 
-Return exactly one of `targets` or `key`:
-- **`targets`**: Returns the modified target list (can filter, reorder, or replace targets)
-- **`key`**: Rejects the player with a localized disconnect message
-
----
+Set at most one of them. If none is set, the list stays as it is.
 
 ## Localization Service (`localization.proto`)
 
-Provides translated disconnect messages.
+Turns the name of a message into the text that the player reads.
 
 ```protobuf
 service Localization {
@@ -445,9 +423,9 @@ message LocalizationRequest {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `locale` | string (optional) | Player's client locale (e.g., `"en"`, `"de"`) |
-| `key` | string | Message key to localize (e.g., `"disconnect_timeout"`) |
-| `params` | map | Substitution parameters |
+| `locale` | string (optional) | Language as the client reports it, such as `en_us`. Not set during the login |
+| `key` | string | Name of the [message](/advanced/localization/#messages) |
+| `params` | map | Values for the text, such as `preferred` in `disconnect_unsupported` |
 
 ### `LocalizationResponse`
 
@@ -459,35 +437,35 @@ message LocalizationResponse {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `message` | string | The localized message as a Minecraft JSON text component |
+| `message` | string | Plain text or a JSON text component, see [text format](/advanced/localization/#text-format) |
 
----
+## Test with grpcurl
 
-## Testing with grpcurl
+Run these in the directory that contains `proto`:
 
 ```bash
 # Status
-grpcurl -plaintext -import-path ./proto -proto adapter/status.proto \
-  -d '{"client_address":{"hostname":"127.0.0.1","port":12345},"server_address":{"hostname":"localhost","port":25565},"protocol":769}' \
+grpcurl -plaintext -import-path proto -proto adapter/status.proto \
+  -d '{"client_address":{"hostname":"127.0.0.1","port":12345},"server_address":{"hostname":"localhost","port":25565},"protocol":778}' \
   localhost:50051 scrayosnet.passage.adapter.Status/GetStatus
 
 # Authentication
-grpcurl -plaintext -import-path ./proto -proto adapter/authentication.proto \
-  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345},"protocol_version":769},"player":{"name":"Steve","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5"}}' \
+grpcurl -plaintext -import-path proto -proto adapter/authentication.proto \
+  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345},"protocol_version":778},"player":{"name":"Steve","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5"}}' \
   localhost:50051 scrayosnet.passage.adapter.Authentication/Authenticate
 
 # Discovery
-grpcurl -plaintext -import-path ./proto -proto adapter/discovery.proto \
-  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345},"protocol_version":769}}' \
+grpcurl -plaintext -import-path proto -proto adapter/discovery.proto \
+  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345},"protocol_version":778}}' \
   localhost:50051 scrayosnet.passage.adapter.Discovery/GetTargets
 
 # Discovery Action
-grpcurl -plaintext -import-path ./proto -proto adapter/discovery_action.proto \
-  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345}},"player":{"name":"Steve","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5"},"targets":[{"identifier":"hub-1","address":{"hostname":"10.0.1.10","port":25565}}]}' \
+grpcurl -plaintext -import-path proto -proto adapter/discovery_action.proto \
+  -d '{"client":{"client_address":{"hostname":"127.0.0.1","port":12345}},"player":{"name":"Steve","id":"069a79f4-44e9-4726-a5be-fca90e38aaf5"},"targets":[{"identifier":"hub-1","address":{"hostname":"203.0.113.10","port":25565}}]}' \
   localhost:50051 scrayosnet.passage.adapter.DiscoveryAction/Apply
 
 # Localization
-grpcurl -plaintext -import-path ./proto -proto adapter/localization.proto \
-  -d '{"locale":"en","key":"disconnect_timeout"}' \
+grpcurl -plaintext -import-path proto -proto adapter/localization.proto \
+  -d '{"locale":"en_us","key":"disconnect_timeout"}' \
   localhost:50051 scrayosnet.passage.adapter.Localization/Localize
 ```

@@ -1,125 +1,67 @@
 ---
 title: Adapter Overview
-description: Understanding Passage's adapter system and how to choose the right adapters for your network.
+description: The five decisions Passage makes for every player, and the adapters you can choose for each of them.
 sidebar:
     order: 0
 ---
 
-Passage uses a pluggable **adapter system** to customize every aspect of how player connections are handled. Each [route](/reference/configuration/#routes) independently configures its own set of adapters, so you can run entirely different configurations for different hostnames.
+An adapter answers one question about a connecting player: what does the server list show, who is this, which servers are there, which of them does the player get, and what do we say if something goes wrong? Every [route](/reference/configuration/#routes) has its own set of adapters, so `play.example.net` and `beta.example.net` can behave like two different networks.
 
-## Adapter Categories
+You only configure what differs from the default. A route with nothing but a `hostname` and a `discovery` section is complete.
 
-Every route is configured with four adapter sections -- `status`, `authentication`, `discovery` and `localization`. The `discovery` section holds two kinds of adapter: the discovery adapter itself and the actions pipeline that post-processes its results.
+| Section | Question | Built in |
+|---------|----------|----------|
+| [`status`](/adapters/status/) | What does the server list show? | `fixed` (default), `http`, `grpc` |
+| [`authentication`](/adapters/authentication/) | Who is this player? | `mojang` (default), `fixed`, `disabled`, `grpc` |
+| [`discovery`](/adapters/target-discovery/) | Which servers are there? | `fixed_discovery` (default), `dns_discovery` ([currently broken](/adapters/target-discovery/#dns)), `agones_discovery`, `grpc_discovery` |
+| [`discovery.actions`](/adapters/discovery-actions/) | Which of them does the player get? | `meta_filter`, `player_allow_filter`, `player_block_filter`, `player_fill_strategy`, `grpc` |
+| [`localization`](/advanced/localization/) | What does the player read when being turned away? | `fixed` (default), `grpc` |
 
-### Status Adapter
+## Which adapters do I need?
 
-Controls what players see in the Minecraft server list (MOTD, player count, version, favicon).
+| You want to | Use |
+|-------------|-----|
+| Send everyone to one server | `fixed_discovery` with a single target |
+| Show live player counts in the server list | `grpc` status, or `http` if all players use the same version |
+| Keep a beta server to a few testers | `player_allow_filter` |
+| Fill lobbies one after another | `grpc_discovery` that reports player counts, then `player_fill_strategy` |
+| Start game servers on demand in Kubernetes | `agones_discovery` |
+| Route by rank, party, region or anything else | A `grpc` action |
 
-| Type | Description |
-|------|-------------|
-| `fixed` (default) | Returns a static, preconfigured status response |
-| `http` | Fetches status from an HTTP endpoint with caching |
-| `grpc` | Delegates to an external gRPC service |
+## A complete route
 
-[Status Adapter Reference →](/adapters/status/)
-
----
-
-### Authentication Adapter
-
-Verifies player identity before routing them to a backend server.
-
-| Type | Description |
-|------|-------------|
-| `mojang` (default) | Standard Mojang/Microsoft authentication |
-| `disabled` | Skips authentication entirely (testing only) |
-| `fixed` | Uses a hardcoded player profile for all connections |
-| `grpc` | Delegates to an external gRPC service |
-
-[Authentication Adapter Reference →](/adapters/authentication/)
-
----
-
-### Discovery Adapter + Actions Pipeline
-
-Finds available backend servers and selects one for the player. This is a two-part system:
-
-1. A **discovery adapter** produces an initial list of targets
-2. An **actions pipeline** filters, reorders, or transforms the list sequentially
-
-**Discovery adapters:**
-
-| Type | Description |
-|------|-------------|
-| `fixed_discovery` (default) | Returns a static list of targets |
-| `dns_discovery` | Discovers targets via DNS SRV or A/AAAA records |
-| `agones_discovery` | Discovers targets through Agones GameServer allocations |
-| `grpc_discovery` | Delegates target discovery to a gRPC service |
-
-**Actions** (applied in order after discovery):
-
-| Type | Description |
-|------|-------------|
-| `meta_filter` | Filters targets based on metadata key-value pairs |
-| `player_allow_filter` | Whitelists players by username, regex, or UUID |
-| `player_block_filter` | Blacklists players by username, regex, or UUID |
-| `player_fill_strategy` | Reorders targets to fill the fullest server first |
-| `grpc` | Delegates action logic to an external gRPC service |
-
-[Discovery Adapter Reference →](/adapters/target-discovery/) | [Discovery Actions Reference →](/adapters/discovery-actions/)
-
----
-
-### Localization Adapter
-
-Provides translated disconnect messages based on the player's client locale.
-
-| Type | Description |
-|------|-------------|
-| `fixed` (default) | Returns messages from a static configuration map |
-| `grpc` | Delegates to an external gRPC service |
-
-[Localization Reference →](/advanced/localization/)
-
----
-
-## Common Configurations
-
-| Use Case | Status | Auth | Discovery | Actions                                |
-|----------|--------|------|-----------|----------------------------------------|
-| Single server | `fixed` | `mojang` | `fixed_discovery` | --                                     |
-| Multiple lobbies, fill evenly | `fixed` | `mojang` | `fixed_discovery` | `player_fill_strategy`                 |
-| DNS-based with filtering | `http` | `mojang` | `dns_discovery` | `meta_filter` + `player_fill_strategy` |
-| Kubernetes + Agones | `http` | `mojang` | `agones_discovery` | --                                     |
-| Custom routing logic | `grpc` | `grpc` | `grpc_discovery` | `grpc`                                 |
-| Whitelisted beta server | `fixed` | `mojang` | `fixed_discovery` | `player_allow_filter`                  |
-
-## Quick Example
-
-A route combining DNS discovery with metadata filtering and player fill:
+This route takes its status from a web service and its servers from a gRPC service, drops the ones in maintenance, and fills up the remaining ones one by one:
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
+- hostname: '^mc\.example\.net$'
   status:
     type: http
     address: "https://status.example.net/status"
     cache_duration: 30
-  authentication:
-    type: mojang
   discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
+    type: grpc_discovery
+    address: "http://discovery-service:50051"
     actions:
     - type: meta_filter
       rules:
       - key: "status"
-        op: equals
-        value: "online"
+        op: not_equals
+        value: "maintenance"
     - type: player_fill_strategy
       field: "players"
       max_players: 50
 ```
 
-For implementation examples using custom gRPC adapters, see [Custom gRPC Adapters](/advanced/grpc-adapters/).
+If none of the built-in adapters fits, [write your own as a gRPC service](/advanced/grpc-adapters/) in any language.
+
+## When an adapter fails
+
+| Adapter | What the player sees |
+|---------|----------------------|
+| Status | The server appears offline in the server list |
+| Authentication | [`disconnect_unauthenticated`](/advanced/localization/#disconnect_unauthenticated) |
+| Discovery and actions | [`disconnect_no_target`](/advanced/localization/#disconnect_no_target) |
+| Localization | The name of the message instead of its text |
+
+The HTTP status adapter is the exception: it keeps showing the last status it received. All gRPC services have to be reachable when Passage starts, otherwise it exits with an error.

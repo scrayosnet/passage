@@ -1,234 +1,90 @@
 ---
 title: Architecture
-description: Understanding Passage's architecture and the four-phase connection flow.
+description: What happens between the moment a player joins and the moment they arrive on your server.
 sidebar:
     order: 3
 ---
 
-Passage is built on a modular, adapter-based architecture that separates concerns into distinct phases. This design allows for maximum flexibility while maintaining simplicity.
+Passage is a single program that listens on one port. It speaks just enough of the Minecraft protocol to log a player in and send them on.
 
-## High-Level Overview
-
-```mermaid
-flowchart LR
-    Player[Player] --> Passage[Passage]
-    Passage --> GameServer[Game Server]
-
-    Passage --> Status[Status Adapter]
-    Passage --> Auth[Authentication Adapter]
-    Passage --> Discovery[Discovery Adapter]
-    Passage --> Actions[Actions Pipeline]
-    Passage --> Localization[Localization Adapter]
-```
-
-## The Connection Flow
-
-Every player connection goes through four distinct phases:
-
-### Phase 1: Status
-
-When a player pings your server from the server list:
-
-1. **Receives the handshake** and status request
-2. **Matches the hostname** against configured routes (regex matching)
-3. **Queries the Status Adapter** for that route's server information (MOTD, player count, favicon)
-4. **Returns the status** to the client
-
-### Phase 2: Authentication
-
-When a player clicks "Join Server":
-
-1. **Receives the login request** with the player's username
-2. **Queries the Authentication Adapter** for the matched route
-3. For Mojang authentication (default): verifies the player's session with Mojang's servers
-4. **Encrypts the connection** using AES-128-CFB8
-5. **Sends Login Success** with the player's profile
-
-### Phase 3: Configuration
-
-After authentication succeeds:
-
-1. **Transitions to configuration state** (Minecraft 1.20.2+)
-2. **Optionally stores authentication cookies** for faster reconnection
-3. **Completes configuration** handshake with the client
-
-### Phase 4: Discovery + Actions
-
-With an authenticated player ready:
-
-1. **Queries the Discovery Adapter** to get available backend servers
-2. **Runs the Actions Pipeline** -- each action transforms the target list sequentially (filtering, reordering, selecting)
-3. **Selects the first target** from the resulting list
-4. **Sends a Transfer Packet** with the target's address
-5. **Closes the connection** -- the player reconnects directly to the backend
-
-## Adapter System
-
-### Why Adapters?
-
-The adapter pattern allows Passage to remain:
-- **Simple**: Core logic is unchanged regardless of your deployment
-- **Flexible**: Swap adapters without modifying code
-- **Extensible**: Implement custom gRPC adapters for any logic you need
-
-### Five Adapter Categories
-
-| Category | Purpose | Options |
-|----------|---------|---------|
-| **Status** | Server list response | `fixed`, `http`, `grpc` |
-| **Authentication** | Player identity verification | `mojang`, `disabled`, `fixed`, `grpc` |
-| **Discovery** | Find available backend servers | `fixed_discovery`, `dns_discovery`, `agones_discovery`, `grpc_discovery` |
-| **Discovery Actions** | Filter/reorder/select targets | `meta_filter`, `player_allow_filter`, `player_block_filter`, `player_fill_strategy`, `grpc` |
-| **Localization** | Disconnect message translations | `fixed`, `grpc` |
-
-Each route configures its own adapters independently. See [Adapter Overview](/adapters/) for details.
-
-## Component Diagram
-
-```mermaid
-flowchart TB
-    subgraph Passage
-        subgraph Connection["Connection Handler"]
-            H[Handshake]
-            A[Authentication]
-            C[Configuration]
-            T[Transfer]
-        end
-
-        subgraph Adapters["Adapter Layer"]
-            Status[Status Adapter<br/>Fixed / HTTP / gRPC]
-            Auth[Authentication Adapter<br/>Mojang / Fixed / gRPC]
-            Disc[Discovery Adapter<br/>Fixed / DNS / Agones / gRPC]
-            Act[Actions Pipeline<br/>Filter / Fill / gRPC]
-            Loc[Localization Adapter<br/>Fixed / gRPC]
-        end
-
-        subgraph Support["Supporting Components"]
-            RL[Rate Limiter<br/>Per-IP limits]
-            Obs[Observability<br/>OpenTelemetry / Sentry]
-        end
-
-        Connection --> Status
-        Connection --> Auth
-        Connection --> Disc
-        Disc --> Act
-        Connection --> Loc
-    end
-```
-
-## Detailed Connection Sequence
+## From joining to playing
 
 ```mermaid
 sequenceDiagram
-    participant Client as Player's Client
+    participant Player
     participant Passage
-    participant StatusAdapter as Status Adapter
-    participant AuthAdapter as Auth Adapter
-    participant Mojang as Mojang API
-    participant Discovery as Discovery Adapter
-    participant Actions as Actions Pipeline
-    participant Backend as Backend Server
+    participant Adapters
+    participant Server as Your server
 
-    Note over Client,Passage: Phase 1: Status
-    Client->>Passage: Handshake (Status)
-    Client->>Passage: Status Request
-    Passage->>StatusAdapter: Get Status
-    StatusAdapter-->>Passage: MOTD, Player Count, Favicon
-    Passage-->>Client: Status Response
-
-    Note over Client,Passage: Phase 2: Authentication
-    Client->>Passage: Handshake (Login)
-    Client->>Passage: Login Start
-    Passage->>AuthAdapter: Authenticate
-    AuthAdapter->>Mojang: Verify Session
-    Mojang-->>AuthAdapter: Player Profile
-    AuthAdapter-->>Passage: Authenticated Profile
-
-    Note over Client,Passage: Connection now encrypted (AES-128-CFB8)
-    Passage-->>Client: Login Success
-
-    Note over Client,Passage: Phase 3: Configuration
-    Passage-->>Client: Enter Configuration
-    Client->>Passage: Configuration Acknowledged
-    Passage-->>Client: Store Cookie (optional)
-    Client->>Passage: Finish Configuration
-
-    Note over Passage,Actions: Phase 4: Discovery + Actions
-    Passage->>Discovery: Get Targets
-    Discovery-->>Passage: List of servers
-    Passage->>Actions: Apply pipeline
-    Actions-->>Passage: Filtered/ordered targets
-    Note over Passage: Select first target
-
-    Note over Client,Backend: Transfer
-    Passage-->>Client: Transfer Packet (target address)
-    Passage->>Passage: Close connection
-
-    Note over Client,Backend: Direct connection — Passage no longer involved
-    Client->>Backend: New TCP Connection
-    Backend-->>Client: Login, Spawn Chunks
+    Player->>Passage: Handshake with hostname
+    Note over Passage: Finds the route
+    Player->>Passage: Name and encryption key
+    Passage->>Adapters: Who is this?
+    Adapters-->>Passage: Verified profile
+    Passage-->>Player: Login success
+    Passage->>Adapters: Which servers are there?
+    Adapters-->>Passage: Targets, filtered and sorted
+    Passage-->>Player: Cookies and transfer
+    Note over Player,Passage: Connection closed
+    Player->>Server: Connects directly
 ```
 
-## What Passage Does and Doesn't Do
+1. **Connection.** Passage reads the player's real address if a load balancer passes it on, and checks the [rate limit](/reference/configuration/#rate-limiter) if there is one.
+2. **Route.** The client sends the hostname that it connects to. With a DNS `SRV` record, that is [the name from the record](/reference/configuration/#match-hostnames). The first [route](/reference/configuration/#routes) that matches applies from here on. If there is none, Passage closes the connection.
+3. **Version.** Clients older than 1.20.5 do not know transfers. Passage tells them which version they need.
+4. **Authentication.** Passage and the client agree on a key, and the [authentication adapter](/adapters/authentication/) verifies the player. If the player arrives by transfer with a valid [cookie](/advanced/cookies/), this step is skipped. The connection is encrypted in any case.
+5. **Discovery.** The [discovery adapter](/adapters/target-discovery/) returns the available servers. [Actions](/adapters/discovery-actions/) filter and sort them. The first one that is left wins.
+6. **Transfer.** Passage stores its cookies on the client, sends the address of the server and closes the connection.
 
-**Passage handles:**
-- TCP connection handling and Minecraft protocol handshake
-- Status responses (MOTD, player count, favicon)
-- Player authentication (Mojang or custom)
-- AES-128-CFB8 encryption
-- Configuration phase and cookie management
-- Server discovery and target selection via actions pipeline
-- Transfer packet delivery
+The client then connects to the server and logs in, just as if the player had entered that address in the first place. Passage neither contacts the server nor checks whether it is running.
 
-**Passage does NOT:**
-- Maintain persistent connections after transfer
-- Transcode or proxy gameplay traffic
-- Store player state after transfer
-- Handle disconnects from backend servers
+If something goes wrong on the way, the player sees a message that you [can customize](/advanced/localization/).
 
-## Stateless Design Benefits
+### Pings of the server list
 
-After transferring a player, Passage has zero memory of that connection. This means:
+When a player opens the server list, the client opens a separate connection. Passage finds the route in the same way, asks the [status adapter](/adapters/status/) and answers. This has no connection to a later login.
 
-1. **No memory per player**: Resource usage doesn't scale with connected players
-2. **Instant restart**: Restarting Passage doesn't affect players already transferred to backends
-3. **Horizontal scaling**: Run multiple Passage instances behind any TCP load balancer
-4. **No synchronization**: No state to sync between instances
+## Adapters
 
-## Performance Characteristics
+Passage itself does not know who may play or which servers you have. It asks an adapter:
 
-| Phase | Duration | Notes |
-|-------|----------|-------|
-| TCP Handshake | 1-5ms | Network latency |
-| Status Request | 1-10ms | Adapter query time |
-| Authentication | 100-500ms | Mojang API latency (dominant factor) |
-| Configuration | 10-50ms | Cookie storage, handshake |
-| Discovery + Actions | 1-50ms | Adapter and pipeline complexity |
-| Transfer | 1-5ms | Packet transmission |
-| Backend Connection | 50-200ms | New TCP + login on backend |
-| **Total** | **~200-800ms** | Mostly Mojang API |
+- **[Status](/adapters/status/)**: What does the server list show?
+- **[Authentication](/adapters/authentication/)**: Who is this player?
+- **[Discovery](/adapters/target-discovery/)**: Which servers are there?
+- **[Actions](/adapters/discovery-actions/)**: Which of them does this player get?
+- **[Localization](/advanced/localization/)**: What does the player read when turned away?
 
-The majority of time is spent waiting for Mojang's authentication servers. The actual Passage routing logic adds only ~10-60ms.
+For each of them, you choose between built-in adapters and a service of your own. The [adapter overview](/adapters/) lists all of them. Every route has its own set. This way, one instance can serve your main network with Mojang and Agones, and a test server with a fixed address.
 
-## Cookie-Based Authentication
+## What Passage remembers
 
-Passage supports authentication cookies to skip Mojang verification for returning players:
+Nothing about players. Everything Passage knows about a login disappears with the connection. What is left only makes things faster or safer:
 
-**First connection:**
-1. Player authenticates via Mojang (slow)
-2. Passage stores an HMAC-SHA256 signed cookie in the client
+- the results of the HTTP status and DNS adapters, which are refreshed in the background,
+- the number of recent connections per IP address, for the rate limiter,
+- and the key for the encryption with older clients.
 
-**Subsequent connections:**
-1. Player presents the cookie
-2. Passage verifies the signature (fast, no external call)
-3. Transfer happens immediately
+None of it has to survive a restart, or be shared with other instances. That is why [running several of them](/advanced/scaling/) is easy.
 
-This reduces connection time from ~500ms to ~50ms for returning players. See [Authentication Cookies](/advanced/cookies/) for configuration details.
+The two things that have to outlive a connection are stored on the client, as [cookies](/advanced/cookies/): proof of who the player is, and an ID that ties together a visit to several servers.
 
-## Error Handling
+## Where the time goes
 
-**Authentication fails:** The player is disconnected with the `disconnect_unauthenticated` localization message.
+For most logins, the check at Mojang takes the longest. Passage cannot speed it up, only avoid it with a cookie. After that come your own adapters. DNS and HTTP status are answered from memory, whereas gRPC services and Agones are asked for every login.
 
-**No backend server available:** If discovery returns no targets, or all targets are filtered out by the actions pipeline, the player receives the `disconnect_no_target` message.
+After the transfer, the client has to connect to your server and log in again. If that server runs in online mode, this includes a second check at Mojang.
 
-**Backend server is down:** This happens *after* the transfer. The client connects to the backend server directly and will see a connection refused or timeout error. Passage is no longer involved at this point.
+A [trace](/advanced/tracing/) shows you the exact times for your network.
+
+## If something fails
+
+| What fails | What happens |
+|------------|--------------|
+| Mojang or your authentication service | New players cannot join, except for those with a valid cookie |
+| The status service | The server appears offline in the list. With `http`, the last result remains |
+| A service hangs instead of failing | Players wait until the [`timeout`](/reference/configuration/#timeout) |
+| The discovery service or an action | New players read that [no server is available](/advanced/localization/#disconnect_no_target). With `dns_discovery`, the last result remains |
+| Passage | New players cannot join. Those on a server keep playing |
+| The chosen server | The player sees a connection error in the client. Passage does not notice |
+
+To avoid the last case, only return servers from your discovery that are actually ready.

@@ -1,286 +1,156 @@
 ---
 title: Getting Started
-description: Get up and running with Passage in 5 minutes.
+description: Set up Passage in a few minutes, first on your own computer and then for your network.
+sidebar:
+    order: 1
 ---
 
-This guide walks you through setting up Passage for the first time. By the end, you'll have a working Minecraft network entry point that authenticates and routes players to backend servers.
+import { Steps } from '@astrojs/starlight/components';
 
-## Prerequisites
+This guide starts Passage together with a Minecraft server on your computer, so that you can see a transfer happen. Afterwards you replace the test server with your own.
 
-- A Minecraft backend server running version **1.20.5 or higher**
-- [Docker](https://docs.docker.com/get-docker/) installed (recommended), or a Linux/macOS/Windows server for binary deployment
-- Basic knowledge of YAML configuration
+You need [Docker](https://docs.docker.com/get-docker/) and the current version of Minecraft. Passage works with every version from 1.20.5 on, but the test server below only accepts the newest one.
 
-:::tip[Already Have Docker?]
-You can be up and running in under 5 minutes with the Quick Start below.
-:::
-
-## Quick Start
-
-import { Steps, FileTree } from '@astrojs/starlight/components';
+## Try it locally
 
 <Steps>
 
-1. **Create configuration directory**
+1. **Create two files**
 
    ```bash
-   mkdir -p passage/config
-   cd passage
+   mkdir -p passage/config && cd passage
    ```
 
-2. **Create configuration file**
-
-   Create `config/config.yaml` with your backend server details:
+   `config/config.yaml` tells Passage where to send players:
 
    ```yaml
    # config/config.yaml
-   address: "0.0.0.0:25565"
-
    routes:
    - hostname: ".*"
      status:
        type: fixed
-       name: "My Minecraft Network"
-       description: "\"Welcome to my server!\""
+       name: "1.20.5+"
+       description: '{"text":"Hello from Passage","color":"gold"}'
      discovery:
        type: fixed_discovery
        targets:
        - identifier: "lobby-1"
-         address: "10.0.1.10:25565"  # Replace with your backend server
+         address: "127.0.0.1:25566"
    ```
 
-   :::caution[Update the backend address]
-   Replace `10.0.1.10:25565` with your actual Minecraft server's IP and port. If running locally, use `host.docker.internal:25565` (Docker Desktop) or `172.17.0.1:25565` (Linux).
-   :::
+   `compose.yaml` describes the two containers:
 
-3. **Start Passage**
+   ```yaml
+   # compose.yaml
+   services:
+     passage:
+       image: ghcr.io/scrayosnet/passage:latest
+       platform: linux/amd64 # There is no image for ARM yet
+       ports: ["25565:25565"]
+       volumes: ["./config:/config:ro"]
+     lobby:
+       image: itzg/minecraft-server
+       ports: ["25566:25565"]
+       environment:
+         EULA: "TRUE"              # You accept https://aka.ms/MinecraftEULA
+         ACCEPTS_TRANSFERS: "TRUE" # Lets players in who arrive by transfer
+   ```
+
+2. **Start both**
 
    ```bash
-   docker run -d \
-     --name passage \
-     -p 25565:25565 \
-     -v $(pwd)/config:/config \
-     ghcr.io/scrayosnet/passage:latest
+   docker compose up -d
    ```
 
-4. **Test the connection**
+   The first start of the Minecraft server takes a few minutes. It is ready when `docker compose logs lobby` contains `Done`.
 
-   Open Minecraft (version 1.20.5+) and add a server:
-   - **Server Address**: `localhost:25565` (or your server IP)
+3. **Join**
 
-   You should see your configured MOTD and be able to connect.
+   Add the server `localhost` in Minecraft. The list shows "Hello from Passage". Join it, and you end up on the test server.
 
-5. **Check logs**
+4. **See what happened**
 
    ```bash
-   docker logs -f passage
+   docker compose logs passage
    ```
+
+   The log contains a line with `transferred player`. From that moment on, Passage was no longer involved. You can stop it with `docker compose stop passage` and keep playing.
 
 </Steps>
 
-## Understanding the Configuration
+## What the configuration does
 
-Let's break down what each section does:
+Players connect to Passage on port 25565. It looks for the first [route](/reference/configuration/#routes) whose `hostname` matches, and `.*` matches everything. The route decides the rest:
 
-### Core Settings
+- **`status`** is what the server list shows. `description` is the message of the day, `name` the version label for clients that are not compatible.
+- **`discovery`** lists the servers. With a single target, everyone goes there.
+- **`authentication`** is missing, so Passage uses the default and verifies every player with Mojang.
 
-```yaml
-address: "0.0.0.0:25565"
-```
+`127.0.0.1` deserves a closer look. Passage does not connect to this address, it only tells your *client* to do so. That is why it points to your own computer, and not to a container.
 
-- `0.0.0.0` accepts connections from any network interface
-- `25565` is the default Minecraft port
+## Use your own servers
 
-### Routes
+<Steps>
 
-```yaml
-routes:
-- hostname: ".*"
-```
+1. **Move Passage to a server.** Copy the folder to a machine with a public IP address, remove the `lobby` service from `compose.yaml` and open TCP port 25565 in the firewall. If a proxy already uses this port, see [Move from a proxy](/setup/migration/#2-try-it-with-a-separate-server).
 
-Each route matches a hostname pattern (regex). `.*` matches everything -- useful for a single-server setup. For a multi-domain network, you'd use specific patterns like `"lobby\\.example\\.net"`.
+2. **Prepare the servers.** Each of them has to allow transfers, and your players have to be able to reach it. [Prepare your backend servers](/setup/backend-servers/) takes you through it.
 
-### Status Adapter
+3. **Enter their addresses.** Use the public IP address and port of each server. Hostnames do not work here.
 
-```yaml
-  status:
-    type: fixed
-    name: "My Minecraft Network"
-    description: "\"Welcome to my server!\""
-```
+   ```yaml
+   # config/config.yaml
+   routes:
+   - hostname: '^mc\.example\.net$'
+     status:
+       type: fixed
+       name: "1.20.5+"
+       description: '{"text":"Example Network","color":"gold"}'
+     discovery:
+       type: fixed_discovery
+       targets:
+       - identifier: "lobby-1"
+         address: "203.0.113.10:25565"
+   ```
 
-Controls what players see in the server list. The `description` uses Minecraft's JSON text format:
+4. **Restart Passage.** It reads the configuration only when it starts.
 
-```yaml
-description: "{\"text\":\"Welcome!\",\"color\":\"gold\"}"
-```
+   ```bash
+   docker compose restart passage
+   ```
 
-### Discovery + Targets
+5. **Point your domain to Passage.** To test before that, add a line with the address of Passage and your domain to the `hosts` file of your computer, for example `198.51.100.5 mc.example.net`.
 
-```yaml
-  discovery:
-    type: fixed_discovery
-    targets:
-    - identifier: "lobby-1"
-      address: "10.0.1.10:25565"
-```
+</Steps>
 
-Defines where to send players. Add multiple targets for load balancing:
+## Where to go next
 
-```yaml
-  discovery:
-    type: fixed_discovery
-    targets:
-    - identifier: "lobby-1"
-      address: "10.0.1.10:25565"
-      meta:
-        players: "45"
-    - identifier: "lobby-2"
-      address: "10.0.1.11:25565"
-      meta:
-        players: "38"
-    actions:
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
-```
+- [Configuration basics](/setup/configuration-basics/) explains routes, adapters and secrets.
+- [Example setups](/setup/examples/) show configurations for typical networks.
+- [Installation](/setup/installation/) covers systemd, Pelican and building from source.
+- [Move from a proxy](/setup/migration/) helps you replace BungeeCord or Velocity.
+- [Kubernetes](/setup/kubernetes/) shows a setup with several instances, and one with Agones.
+- [Target discovery](/adapters/target-discovery/) and [discovery actions](/adapters/discovery-actions/) distribute players over many servers.
 
-This fills servers to 50 players before moving to the next one. See [Discovery Actions](/adapters/discovery-actions/) for all options.
+## Something does not work?
 
-### Defaults You Get for Free
-
-Without explicit configuration, each route uses:
-- **Authentication**: `mojang` (standard Mojang/Microsoft verification)
-- **Localization**: `fixed` with built-in English, Spanish, French, German, Chinese, and Russian messages
-
-## Configuration Examples
-
-### Multiple Lobbies with Load Balancing
+Most rejections are only logged at the `debug` level. Turn it on first, by adding this to the `passage` service in `compose.yaml`:
 
 ```yaml
-address: "0.0.0.0:25565"
-
-rate_limiter:
-  duration: 60
-  limit: 60
-
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: fixed
-    name: "BigNetwork"
-    description: "\"500 players online!\""
-  discovery:
-    type: fixed_discovery
-    targets:
-    - identifier: "lobby-1"
-      address: "10.0.1.10:25565"
-      meta: { type: "lobby", players: "45" }
-    - identifier: "lobby-2"
-      address: "10.0.1.11:25565"
-      meta: { type: "lobby", players: "38" }
-    - identifier: "lobby-3"
-      address: "10.0.1.12:25565"
-      meta: { type: "lobby", players: "52" }
-    actions:
-    - type: meta_filter
-      rules:
-      - key: "type"
-        op: equals
-        value: "lobby"
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
+environment:
+  RUST_LOG: "passage=debug"
 ```
 
-### DNS Discovery
+Run `docker compose up -d` again, connect once and look at the log.
 
-```yaml
-routes:
-- hostname: "mc.example.net"
-  discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
-    actions:
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
-```
+| Symptom | Likely cause |
+|---------|--------------|
+| The server appears offline in the server list | No route matches the hostname you entered. `localhost`, for example, does not match `^mc\.example\.net$`. The log contains `no_route` |
+| The server appears online, but joining fails without a message | Your domain uses an `SRV` record, and the route [does not match the hostname in it](/reference/configuration/#match-hostnames) |
+| "Could not authenticate client", possibly surrounded by `{"text":...}` | Mojang did not confirm your account. Restart the launcher, and check that Passage can reach `sessionserver.mojang.com` |
+| "No available server to handle your connection" | The list of targets is empty, usually because of a filter |
+| You are disconnected right after the transfer | The server does not [accept transfers](/setup/backend-servers/#settings), still expects a proxy, or runs a different version |
+| The connection times out after the transfer | Your computer cannot reach the `address` of the target. [Test it](/setup/backend-servers/#make-them-reachable) from there |
+| Passage exits right away | The configuration is invalid. The error is in the log, and the reference lists the [possible reasons](/reference/configuration/#if-passage-does-not-start) |
 
-### Kubernetes with Agones
-
-```yaml
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: http
-    address: "http://status-service.minecraft/status"
-    cache_duration: 30
-  discovery:
-    type: agones_discovery
-    namespace: "minecraft"
-    selectors:
-    - matchLabels:
-        game: "minecraft"
-        type: "lobby"
-    scheduling: "Packed"
-```
-
-See [Kubernetes Guide](/setup/kubernetes/) for full setup.
-
-## Common Issues
-
-### "Can't connect to server"
-
-1. Check Passage is running: `docker ps | grep passage`
-2. Verify port is listening: `netstat -tuln | grep 25565`
-3. Check firewall allows port 25565
-
-### "Outdated client!" or "Outdated server!"
-
-Ensure your Minecraft client is **1.20.5 or higher**. Passage uses the transfer packet introduced in that version.
-
-Clients below that version are disconnected right after login with the [`disconnect_unsupported`](/advanced/localization/#disconnect_unsupported) message, which names the version they should use instead.
-
-### Player connects then immediately disconnects
-
-1. Verify the backend server address in your config
-2. Test backend connectivity: `docker exec passage ping 10.0.1.10`
-3. Check backend server is running and accepting connections
-
-### Docker can't reach backend on localhost
-
-- **Docker Desktop (Mac/Windows)**: Use `host.docker.internal` instead of `localhost`
-- **Linux**: Use the Docker bridge IP (usually `172.17.0.1`), or run with `--network host`
-
-## Debug Logging
-
-Enable detailed logs to diagnose issues:
-
-```bash
-docker run -d \
-  --name passage \
-  -p 25565:25565 \
-  -v $(pwd)/config:/config \
-  -e RUST_LOG=debug \
-  ghcr.io/scrayosnet/passage:latest
-```
-
-## Troubleshooting Checklist
-
-Before asking for help, verify:
-
-- Minecraft client version is **1.20.5 or higher**
-- Backend server version is **1.20.5 or higher**
-- Backend server is running and accessible from Passage
-- Port 25565 is not blocked by firewall
-- Configuration file is valid YAML
-- Backend address is correct (not `localhost` if using Docker)
-- Passage logs show no errors (`docker logs passage`)
-
-## Getting Help
-
-1. **Check logs**: `docker logs passage` often reveals the problem
-2. **Community support**: Visit [GitHub Discussions](https://github.com/scrayosnet/passage/discussions)
-3. **Bug reports**: File issues at [GitHub Issues](https://github.com/scrayosnet/passage/issues)
+Still stuck? Ask on [Discord](https://discord.gg/xZ4wbuuKZf). If you found a bug, please [open an issue](https://github.com/scrayosnet/passage/issues).

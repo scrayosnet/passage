@@ -1,76 +1,11 @@
 ---
 title: Configuration Basics
-description: Learn the fundamentals of configuring Passage with routes, adapters, and environment variables.
+description: How a configuration file is built, with examples you can start from.
 sidebar:
-    order: 2
+    order: 3
 ---
 
-import { FileTree, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
-
-This guide covers the basics of configuring Passage for your Minecraft network. For the complete field-by-field reference, see the [Configuration Reference](/reference/configuration/).
-
-## Configuration Files
-
-Passage uses a layered configuration system. Higher layers override lower ones:
-
-<Steps>
-
-1. **Environment Variables** -- Override any setting at runtime
-2. **Auth Secret File** -- Dedicated file for the authentication cookie secret
-3. **Config File** -- Your deployment-specific settings (YAML, TOML, or JSON)
-4. **Built-in Defaults** -- Sensible defaults compiled into the binary
-
-</Steps>
-
-### File Locations
-
-<FileTree>
-
-- config/
-  - config.yaml Your configuration file
-  - auth_secret Authentication cookie secret (optional)
-
-</FileTree>
-
-Both the config file and auth secret file paths can be customized via environment variables:
-
-```bash
-# Default: config/config (auto-detects .yaml, .toml, .json extension)
-CONFIG_FILE=config/config
-
-# Default: config/auth_secret
-AUTH_SECRET_FILE=config/auth_secret
-```
-
-:::tip
-Passage auto-detects the config file format based on its extension. YAML (`.yaml`), TOML (`.toml`), and JSON (`.json`) are all supported.
-:::
-
-## Routes-Based Configuration
-
-Unlike traditional Minecraft proxies that use a flat configuration, Passage organizes everything into **routes**. Each route matches a hostname pattern and defines its own set of adapters:
-
-```yaml
-# config/config.yaml
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: fixed
-    name: "My Network"
-  authentication:
-    type: mojang
-  discovery:
-    type: fixed_discovery
-    targets:
-    - identifier: "lobby-1"
-      address: "10.0.1.10:25565"
-```
-
-This is conceptually similar to virtual hosts in a web server -- each hostname gets its own independent configuration. See [Adapters](/adapters/) for a full overview of the adapter system.
-
-## Minimal Configuration
-
-The simplest working configuration:
+Passage reads one file when it starts. Most options have a default, so the file can stay short:
 
 ```yaml
 # config/config.yaml
@@ -79,270 +14,120 @@ routes:
   discovery:
     type: fixed_discovery
     targets:
-    - identifier: "server-1"
-      address: "127.0.0.1:25566"
+    - identifier: "lobby-1"
+      address: "203.0.113.10:25565"
 ```
 
-This configuration:
-- Listens on `0.0.0.0:25565` (the default)
-- Matches **any** hostname (`.*` is a regex)
-- Uses **Mojang** authentication (the default)
-- Returns the default status response
-- Routes all players to `127.0.0.1:25566`
+This listens on port 25565, verifies players with Mojang and sends all of them to one server.
 
-Most settings have sensible defaults, so you only need to configure what you want to change.
+YAML, TOML and JSON all work. The [reference](/reference/configuration/) describes every option.
 
-## Environment Variables
+## Routes
 
-All configuration fields can be overridden with environment variables using the format `PASSAGE_<FIELD>`:
-
-```bash
-export PASSAGE_ADDRESS="0.0.0.0:25565"
-export PASSAGE_TIMEOUT=120
-```
-
-### Custom Prefix
-
-Change the default `PASSAGE` prefix:
-
-```bash
-ENV_PREFIX=MYNETWORK
-MYNETWORK_ADDRESS="0.0.0.0:25565" passage
-```
-
-:::note
-Environment variables work best for simple top-level fields like `address` and `timeout`. For complex nested structures like routes and adapters, use a config file.
-:::
-
-## Core Settings
-
-### Connection Settings
-
-```yaml
-# Bind address for incoming connections (default: "0.0.0.0:25565")
-address: "0.0.0.0:25565"
-
-# Connection timeout in seconds (default: 120)
-timeout: 120
-
-# Maximum packet size in bytes (default: 10000)
-max_packet_length: 10000
-
-# Authentication cookie expiry in seconds (default: 21600 / 6 hours)
-auth_cookie_expiry: 21600
-```
-
-### Rate Limiting
-
-Prevent connection floods by limiting connections per IP:
-
-```yaml
-rate_limiter:
-  duration: 60  # Time window in seconds
-  limit: 60     # Max connections per IP in that window
-```
-
-The rate limiter is **disabled by default**. Adding the `rate_limiter` section enables it -- there is no separate `enabled` field.
-
-### PROXY Protocol
-
-If Passage is behind a load balancer (HAProxy, AWS NLB, etc.), enable PROXY protocol to preserve client IP addresses:
-
-```yaml
-proxy_protocol:
-  allow_v1: true  # Accept PROXY protocol v1 headers
-  allow_v2: true  # Accept PROXY protocol v2 headers
-```
-
-Like the rate limiter, PROXY protocol is **disabled by default** and enabled by adding the section.
-
-:::caution
-Only enable PROXY protocol if your load balancer actually sends PROXY protocol headers. Enabling it without a compatible load balancer will break connections.
-:::
-
-## Per-Route Adapters
-
-Each route configures **four adapter categories** that control different aspects of the connection:
+A route connects a hostname with everything that should happen for it. This way, a single instance can serve several networks:
 
 ```yaml
 routes:
-- hostname: "mc.example.net"
-  # 1. Status: What players see in the server list
+- hostname: '^mc\.example\.net$'
+  discovery:
+    type: fixed_discovery
+    targets:
+    - identifier: "lobby-1"
+      address: "203.0.113.10:25565"
+
+- hostname: '^beta\.example\.net$'
   status:
     type: fixed
-    name: "My Network"
-
-  # 2. Authentication: How players are verified
-  authentication:
-    type: mojang
-
-  # 3. Localization: Disconnect messages in multiple languages
-  localization:
-    type: fixed
-    default_locale: "en_US"
-
-  # 4. Discovery: How backend servers are found and selected
+    name: "1.20.5+"
+    description: '{"text":"Closed beta","color":"light_purple"}'
   discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
+    type: fixed_discovery
+    targets:
+    - identifier: "beta-1"
+      address: "203.0.113.20:25565"
     actions:
-    - type: meta_filter
-      rules:
-      - key: "status"
-        op: equals
-        value: "online"
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
+    - type: player_allow_filter
+      ids: ["069a79f4-44e9-4726-a5be-fca90e38aaf5"]
 ```
 
-| Adapter | Purpose | Default | Options |
-|---------|---------|---------|---------|
-| [Status](/adapters/status/) | Server list response (MOTD, players, favicon) | `fixed` | `fixed`, `http`, `grpc` |
-| [Authentication](/adapters/authentication/) | Player identity verification | `mojang` | `mojang`, `disabled`, `fixed`, `grpc` |
-| [Localization](/advanced/localization/) | Disconnect message translations | `fixed` | `fixed`, `grpc` |
-| [Discovery](/adapters/target-discovery/) | Backend server selection | `fixed_discovery` | `fixed_discovery`, `dns_discovery`, `agones_discovery`, `grpc_discovery` |
+Passage takes the first route whose pattern matches the hostname that the client sends. If none matches, it closes the connection, and the server appears offline. The pattern is a regular expression, so [write it precisely](/reference/configuration/#match-hostnames).
 
-The discovery adapter also supports an **actions pipeline** that filters, reorders, or customizes the target list. See [Discovery Actions](/adapters/discovery-actions/) for details.
+## Adapters
 
-## Observability
+Within a route, an adapter answers each of these questions:
 
-### OpenTelemetry
+| Section | Question | Default |
+|---------|----------|---------|
+| [`status`](/adapters/status/) | What does the server list show? | A fixed text |
+| [`authentication`](/adapters/authentication/) | Who is this player? | Mojang verifies them |
+| [`discovery`](/adapters/target-discovery/) | Which servers are there? | An empty list, so you always need this one |
+| [`localization`](/advanced/localization/) | What do players read when turned away? | Texts in six languages |
 
-Send traces, metrics, and logs to any OTLP-compatible backend (Grafana Cloud, Datadog, etc.):
+Every section you write needs a `type`, which selects the adapter. The other fields depend on it. The [adapter overview](/adapters/) helps you choose, and the [example setups](/setup/examples/) show complete files.
+
+## Common additions
+
+These belong at the top level of the file, next to `routes`.
+
+### Limit connections
+
+```yaml
+rate_limiter:
+  duration: 60
+  limit: 60
+```
+
+Allows 60 connections per minute from the same IP address. Several players may share an address, for example in a school, and refreshing the server list counts as well. Do not set the limit too low.
+
+### Behind a load balancer
+
+```yaml
+proxy_protocol:
+  allow_v1: true
+  allow_v2: true
+```
+
+A load balancer replaces the addresses of your players with its own, unless both sides use PROXY protocol. Turn it on in the load balancer first. Passage then rejects every connection that comes without it.
+
+### Skip the check at Mojang after a transfer
+
+With a secret, Passage signs a [cookie](/advanced/cookies/) that proves who a player is. It saves the check at Mojang if your servers send players back to Passage. Your servers can use it too, but only with a plugin that you write yourself. You can add this later.
+
+### See what is going on
 
 ```yaml
 otel:
   environment: "production"
   traces:
-    address: "https://otlp.example.com/v1/traces"
-    token: "base64_auth_token"
+    address: "http://otel-collector:4318/v1/traces"
   metrics:
-    address: "https://otlp.example.com/v1/metrics"
-    token: "base64_auth_token"
-  logs:
-    address: "https://otlp.example.com/v1/logs"
-    token: "base64_auth_token"
+    address: "http://otel-collector:4318/v1/metrics"
 ```
 
-Each endpoint (`traces`, `metrics`, `logs`) is optional and independently configured.
+Sends [traces and metrics](/advanced/observability/) to an OpenTelemetry collector.
 
-### Sentry
+## Environment variables
 
-Enable error tracking by adding a `sentry` section:
-
-```yaml
-sentry:
-  address: "https://your-key@sentry.io/project-id"
-  environment: "production"
-  debug: false
-```
-
-Like other optional sections, Sentry is enabled by its presence -- there is no `enabled` field.
-
-## Example Configurations
-
-### Simple Static Setup
-
-A single backend server with default settings:
-
-```yaml
-# config/config.yaml
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: fixed
-    name: "My Network"
-    description: "\"Welcome to my server!\""
-  discovery:
-    type: fixed_discovery
-    targets:
-    - identifier: "lobby"
-      address: "10.0.0.10:25565"
-```
-
-### DNS Discovery with Load Balancing
-
-Automatically discover servers via DNS and fill the fullest available:
-
-```yaml
-# config/config.yaml
-address: "0.0.0.0:25565"
-timeout: 120
-
-rate_limiter:
-  duration: 60
-  limit: 60
-
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: http
-    address: "https://example.net/status"
-    cache_duration: 30
-  discovery:
-    type: dns_discovery
-    domain: "servers.example.net"
-    record_type: srv
-    actions:
-    - type: meta_filter
-      rules:
-      - key: "status"
-        op: equals
-        value: "online"
-    - type: player_fill_strategy
-      field: "players"
-      max_players: 50
-```
-
-### Full gRPC Setup
-
-Delegate all logic to external services:
-
-```yaml
-# config/config.yaml
-address: "0.0.0.0:25565"
-
-routes:
-- hostname: "mc.example.net"
-  status:
-    type: grpc
-    address: "http://status-service:50051"
-  authentication:
-    type: grpc
-    address: "http://auth-service:50051"
-  localization:
-    type: grpc
-    address: "http://localization-service:50051"
-  discovery:
-    type: grpc_discovery
-    address: "http://discovery-service:50051"
-    actions:
-    - type: grpc
-      address: "http://router-service:50051"
-```
-
-## Validation
-
-Passage validates the configuration on startup. Run it to check for errors:
+You can set simple options without a file, which is handy for containers:
 
 ```bash
-# Run with debug logging to see configuration details
-RUST_LOG=debug passage
+PASSAGE_ADDRESS="0.0.0.0:25577" PASSAGE_TIMEOUT=60 passage
 ```
 
-Common issues:
-- Invalid regex in `hostname` field
-- Missing required fields (e.g., `address` for gRPC adapters)
-- Unknown adapter `type` values
-- Malformed YAML syntax
+`max_packet_length` becomes `PASSAGE_MAX_PACKET_LENGTH`. There are [a few more rules](/reference/configuration/#environment-variables). Routes only work in the file.
 
-## Best Practices
+## Check your changes
 
-- **Store secrets separately**: Use `config/auth_secret` for the authentication secret, not the main config file
-- **Use environment variables** for sensitive values in CI/CD pipelines
-- **Don't commit** your config file to version control if it contains secrets
-- **Enable rate limiting** in production to prevent connection floods
-- **Set reasonable timeouts** (60-300 seconds depending on your network)
-- **Order discovery actions deliberately** -- filters belong before selection strategies
+If players cannot join, the [troubleshooting table](/setup/#something-does-not-work) helps. Passage has no separate command to check a file. Start it and look at the log:
+
+```txt
+INFO passage_router: listening address=0.0.0.0:25565 routes=2 timeout=120 max_packet_length=10000
+```
+
+- **It exits with an error**: The message names the option that is wrong. The reference lists the [possible reasons](/reference/configuration/#if-passage-does-not-start).
+- **It reports `routes=0`**: It did not find your file. Check the path in `CONFIG_FILE` and the working directory.
+- **An option has no effect**: Passage ignores names it does not know. Your editor suggests the right names and checks the values if you put this line at the top of the file:
+
+  ```yaml
+  # yaml-language-server: $schema=https://raw.githubusercontent.com/scrayosnet/passage/main/config/schema.json
+  ```

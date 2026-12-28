@@ -10,6 +10,9 @@ import tailwindcss from '@tailwindcss/vite';
 // https://astro.build/config
 export default defineConfig({
     site: 'https://passage.scrayos.net/',
+    redirects: {
+        '/overview/customization/': '/setup/examples/',
+    },
     integrations: [starlight({
         title: 'Passage',
         social: [

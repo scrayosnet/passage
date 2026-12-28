@@ -1,86 +1,82 @@
 ---
-title: Distributed Tracing
-description: How to interpret traces and metrics from Passage in your observability stack, and how to correlate player connections across backend servers.
+title: Tracing
+description: Follow a single login step by step, and across all servers a player visits.
 sidebar:
-  order: 4
+    order: 5
 ---
 
-Passage records a **trace** for every player connection — a timeline of everything that happened from the moment a client connected until they were transferred to a backend server. These traces, together with the metrics Passage exports, give you a complete picture of your network's health and player experience.
+Metrics tell you that logins have become slow. A trace shows why: it records one connection with every step and how long it took.
 
-> **Prerequisite**: Tracing and metrics must be enabled in configuration before anything appears in your observability stack. See [Monitoring and Observability](/advanced/observability) for setup instructions.
+To turn it on, set the endpoint of an OpenTelemetry collector or a service that understands OTLP. [Observability](/advanced/observability/#opentelemetry) has the details.
 
-## What a Trace Looks Like
+```yaml
+otel:
+  environment: "production"
+  traces:
+    address: "http://otel-collector:4318/v1/traces"
+```
 
-Each player connection produces a single trace. In your tracing tool (Grafana Tempo, Jaeger, etc.) it appears as a timeline bar labelled `passage` with a duration equal to the full connection time — typically a few hundred milliseconds for a successful transfer.
+## Read a trace
 
-The trace is broken into phases that reflect the Minecraft protocol:
+A login looks like this. The steps carry the names of the packets that trigger them:
 
-| Phase | What it represents |
-|-------|--------------------|
-| Status check | Responding to a server-list ping (no login involved) |
-| Authentication | Verifying the player's identity with the configured auth adapter |
-| Configuration | Delivering resource packs and keep-alive packets before the transfer |
-| Transfer | Sending the backend address and closing the connection |
+```txt
+connection                                       412 ms
+├─ on_handshake_intention_packet                   0 ms
+├─ on_login_login_start                            0 ms
+├─ on_login_encryption_response                  322 ms
+│  └─ authorize
+│     └─ authenticate                            321 ms   ← Mojang
+└─ on_login_login_acknowledged                    41 ms
+   └─ target
+      ├─ discover                                 31 ms   ← your servers
+      └─ apply                                     0 ms   ← each action
+```
 
-Slow or failed connections show up as unusually long or error-marked traces. A spike in authentication duration, for example, points directly to a slow or unreachable auth adapter.
+In this example, most of the time goes to the check at Mojang. If `discover` is long instead, look at your discovery service.
 
-## Service Identity
+| Span | Useful attributes |
+|------|-------------------|
+| `connection` | `user.name`, `user.id`, `user.hash`, `session.id`, `error.type` |
+| `on_handshake_intention_packet` | `server.address`, `route`, `packet.intent` |
+| `on_login_login_start` | `authenticated`, which is `true` if a cookie replaced the check at Mojang |
+| `on_login_login_acknowledged` | `target.identifier`, `target.address` |
+| `allocate`, with Agones in place of `discover` | `attempts`, how often Passage asked Agones for a server |
 
-Every trace and metric Passage emits is tagged with the following labels so you can filter by environment and version in your dashboards:
+Calls to gRPC services are named after the method, such as `scrayosnet.passage.adapter.Discovery/GetTargets`.
 
-| Label | Value |
-|-------|-------|
-| Service name | `passage` |
-| Service namespace | `scrayosnet` |
-| Service version | Passage version (e.g. `1.0.0`) |
-| Environment | Your `otel.environment` config value (e.g. `production`) |
+Every connection creates a trace, including pings of the server list and health checks.
 
-## Metrics Reference
+## Find the right trace
 
-### Connection Metrics
+These examples use [TraceQL](https://grafana.com/docs/tempo/latest/traceql/), the query language of Grafana Tempo:
 
-These metrics give you a real-time view of traffic flowing through Passage.
+```txt
+# All connections of a player
+{ name = "connection" && span.user.name = "Alice" }
 
-| Metric | What it measures |
-|--------|-----------------|
-| `listener_requests` | Total incoming connections. The `decision` label splits this into `accepted` (processed normally) and `rejected` (dropped by the rate limiter or a proxy protocol error). |
-| `open_connections` | How many player connections are currently being handled. |
-| `connection_duration` | How long connections take from start to finish, in seconds. Watch the p95/p99 here — a rise indicates something is slowing down the authentication or discovery phase. |
-| `transfer_connections` | Connections split by the `state` label: `status` (server-list pings), `login` (new player logins), or `transfer` (reconnecting players using a transfer cookie). |
-| `rate_limiter_size` | The number of IPs currently tracked by the rate limiter. This should stay small during normal operation and reset itself automatically. A high value may indicate a connection flood. |
-| `client_locales` | Distribution of player client languages. Useful for knowing which languages to prioritize for localized disconnect messages. |
-| `client_view_distances` | Distribution of view distances reported by clients during login. |
+# Logins that took longer than two seconds
+{ name = "connection" && span.user.id != nil && duration > 2s }
 
-### Adapter and Protocol Metrics
+# Players who ran out of time
+{ name = "connection" && span.error.type = "disconnect_timeout" }
 
-These metrics show where connection time is actually spent and how much data crosses the wire.
+# Logins without a check at Mojang
+{ name = "on_login_login_start" && span.authenticated = true }
+```
 
-| Metric | What it measures |
-|--------|-----------------|
-| `adapter_duration` | How long an adapter call took, in seconds. The `adapter` label identifies which adapter was invoked, making it easy to spot a single slow status, authentication or discovery backend. |
-| `packet_size` | Distribution of individual Minecraft packet sizes in bytes. The `action` label splits this into `encoded` (sent) and `decoded` (received). |
-| `packet_bytes` | Total bytes encoded and decoded, again split by the `action` label. Useful for bandwidth accounting. |
+:::note[What counts as an error]
+Only problems within Passage mark a trace as failed. If an adapter fails or a player gives up, the trace itself looks fine. Search for `error.type`, or for the [log messages](/advanced/observability/#logs) of failed adapters.
+:::
 
-### System Metrics
+## Follow players across servers
 
-When `system_observer_interval` is configured, Passage also reports host-level metrics. These help correlate player-facing issues with resource pressure on the host:
-
-| Metric | What it measures |
-|--------|-----------------|
-| `cpu_usage` | Overall CPU usage of the host (0–100%). |
-| `total_memory` / `used_memory` / `free_memory` / `available_memory` | System RAM in bytes. |
-| `total_swap` / `used_swap` / `free_swap` | Swap space in bytes. |
-
-## Correlating Traces Across Backend Servers
-
-When Passage creates a session cookie for a player, it embeds the current trace ID into the cookie. This means your backend servers can attach their own spans to the same trace, giving you an unbroken timeline from Passage all the way through your backend network.
-
-The session cookie (`passage:session`) includes an `extra` field containing a `traceparent` value:
+Passage puts the ID of the trace into the [session cookie](/advanced/cookies/#session-cookie). Your servers can read it there and add to the same trace:
 
 ```json
 {
-  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  "server_address": "play.example.com",
+  "id": "a1b2c3d4-e5f6-4890-abcd-ef1234567890",
+  "server_address": "mc.example.net",
   "server_port": 25565,
   "extra": {
     "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -88,41 +84,48 @@ The session cookie (`passage:session`) includes an `extra` field containing a `t
 }
 ```
 
-The `traceparent` follows the [W3C Trace Context](https://www.w3.org/TR/trace-context/) standard and contains the trace ID that links the player's entire journey. A backend server that reads this value and passes it to its own OpenTelemetry SDK will appear as a connected child in the same trace — no separate correlation step needed.
+`traceparent` follows the [W3C standard](https://www.w3.org/TR/trace-context/), so every OpenTelemetry library can read it. Extract the context from `extra` and use it as the parent of your own span, for example one that covers loading the player's data.
 
-This enables scenarios like:
-- Viewing a single trace that covers Passage authentication, resource pack delivery, and the player's first few seconds on a lobby server
-- Searching your trace backend by trace ID to find every service that touched a specific player connection
-- Setting alerts on end-to-end latency rather than per-service latency
+If one of your servers sends the player back to Passage, a new trace begins that contains a link to the previous one. The session ID stays the same, so `session.id` finds the entire visit. It ends when the player disconnects.
 
-The authentication cookie (`passage:authentication`) also has an `extra` field but it does not carry trace context — only the session cookie does.
+Players can change the cookie. Do not rely on it for anything but tracing.
 
-## Recommended Dashboards and Alerts
+## Identify Passage
 
-### Dashboards to build
+| Attribute | Value |
+|-----------|-------|
+| `service.name` | `passage` |
+| `service.namespace` | `scrayosnet` |
+| `service.version` | The version of Passage. Up to 2.0.0-rc8, it is always `1.0.0` |
+| `service.instance.id` | A random ID for every start |
+| `deployment.environment.name` | The value of `otel.environment` |
 
-- **Traffic overview**: `listener_requests` total rate, split by `decision`. Shows overall throughput and rejection rate over time.
-- **Connection latency**: `connection_duration` histogram (p50, p95, p99). The single most useful signal for player-facing performance.
-- **Connection types**: `transfer_connections` by `state`. The ratio of `transfer` to `login` shows how effectively auth cookies are working — more transfers means fewer Mojang API calls.
-- **Active connections**: `open_connections` as a live gauge. Pair with `connection_duration` to spot overload.
-- **Host health**: `cpu_usage` and `used_memory` alongside connection metrics to catch resource-pressure incidents.
+Metrics and logs have these attributes too. Add your own with the environment variable `OTEL_RESOURCE_ATTRIBUTES`, for example the name of the pod.
 
-### Alerts to consider
+## Keep fewer traces
 
-- `listener_requests{decision="rejected"}` rate above baseline — possible flood or upstream misconfiguration
-- `connection_duration` p99 above ~2 seconds — adapter is slow or unreachable
-- `open_connections` growing without new `listener_requests` — connections are stalling
+A large network creates more traces than you want to store. The simplest way is to let Passage record only a part of them, here ten percent:
 
-## Sampling in Production
-
-Every player connection produces a trace. For high-traffic networks this volume can be expensive to store. Most tracing backends support **head-based sampling** — configure your OTel Collector or tracing backend to keep only a percentage of traces (5–10% is usually enough for latency analysis). Error traces should always be kept regardless of the sampling rate.
-
-If you use an OTel Collector between Passage and your backend, the probabilistic sampler processor is the simplest option:
-
-```yaml
-processors:
-  probabilistic_sampler:
-    sampling_percentage: 10
+```bash
+OTEL_TRACES_SAMPLER=parentbased_traceidratio
+OTEL_TRACES_SAMPLER_ARG=0.1
 ```
 
-Passage itself does not perform sampling — all traces are exported and sampling decisions are left to the pipeline.
+That also drops nine out of ten interesting ones. A collector can decide after the connection has ended, and keep every slow login. This needs the `contrib` distribution of the collector, and all spans of a trace have to reach the same collector:
+
+```yaml
+# otel-collector.yaml
+processors:
+  tail_sampling:
+    decision_wait: 130s # Longer than the timeout of Passage
+    policies:
+    - name: errors
+      type: status_code
+      status_code: { status_codes: [ERROR] }
+    - name: slow
+      type: latency
+      latency: { threshold_ms: 2000 }
+    - name: some-of-the-rest
+      type: probabilistic
+      probabilistic: { sampling_percentage: 10 }
+```

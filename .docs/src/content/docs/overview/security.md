@@ -1,495 +1,100 @@
 ---
 title: Security
-description: Understanding how Passage authenticates players and encrypts connections.
+description: How Passage verifies players and encrypts connections, and what you have to take care of yourself.
 sidebar:
     order: 4
 ---
 
-Passage implements Minecraft's standard authentication and encryption protocol to ensure only legitimate players can connect and all data is encrypted. This page explains the technical details of this process.
+Passage decides who enters your network. This page explains how it does that, what you can rely on, and what you have to do yourself.
 
-## Overview
+## Checklist
 
-Every player connection goes through these security phases:
+- Use `mojang` [authentication](/adapters/authentication/) on every public route. It is the default.
+- Let every server verify its players: with `online-mode=true`, or by [checking the cookie](/advanced/cookies/#check-it-on-your-servers). Players can always connect to your servers directly.
+- Keep the [`auth_secret`](/reference/configuration/#auth_secret) out of your repository, and only share it with servers that need it.
+- Turn on the [rate limiter](/reference/configuration/#rate-limiter).
+- Turn on [PROXY protocol](/reference/configuration/#proxy-protocol) only if every connection comes through your load balancer.
+- Keep [gRPC services](/advanced/grpc-adapters/#run-it-in-production) in a private network. The traffic is not encrypted.
 
-1. **RSA Key Exchange**: Passage generates and sends an RSA public key
-2. **Client Authentication**: Client authenticates with Mojang's session servers
-3. **Shared Secret Exchange**: Client generates and encrypts a shared secret
-4. **Server Verification**: Passage verifies with Mojang that the client authenticated
-5. **Connection Encryption**: All further communication is encrypted with AES-128-CFB8
-6. **Optional Cookie**: Passage can issue an authentication cookie for fast re-authentication
+## How a login works
 
-## The Authentication Flow
+Mojang vouches for every player, in the same way as for a normal server in online mode:
 
-### Step 1: Initial Handshake
+```mermaid
+sequenceDiagram
+    participant Player
+    participant Passage
+    participant Mojang
 
-```
-Player → Passage: Handshake (protocol version, server address)
-Player → Passage: Login Start (username)
-```
-
-The player sends their username (e.g., "Steve") to initiate login.
-
-### Step 2: Encryption Request
-
-Passage generates cryptographic keys and sends an encryption request:
-
-```rust
-// Passage generates a 1024-bit RSA keypair at startup
-let (private_key, public_key) = generate_rsa_keypair();
-
-// Encode public key in DER format for Minecraft protocol
-let encoded_public_key = public_key.to_public_key_der();
-
-// Generate random 32-byte verify token
-let verify_token = random_bytes(32);
+    Player->>Passage: Name
+    Passage->>Player: Public key
+    Note over Player: Creates a secret for this connection
+    Player->>Mojang: I am joining the server with this hash
+    Player->>Passage: The secret, encrypted
+    Passage->>Mojang: Did this player join with this hash?
+    Mojang-->>Passage: Yes, with UUID and skin
+    Passage-->>Player: Login success
 ```
 
-```
-Passage → Player: Encryption Request {
-    server_id: "",  // The route's configured `server_id`, empty by default
-    public_key: <RSA public key in DER format>,
-    verify_token: <32 random bytes>
-}
-```
+The hash is calculated from the key exchange. If someone intercepts the connection and swaps the keys, the two hashes differ and Mojang does not confirm the player. Passage never gets to see the player's password or access token.
 
-### Step 3: Client-Side Authentication
+With a different authentication adapter, your service takes the place of Mojang in the second half. From the key exchange on, the connection is [encrypted](#encryption-in-detail).
 
-The client performs several operations:
+## Cookies
 
-1. **Generate Shared Secret**: 16 random bytes
-2. **Calculate Server Hash**: Special Minecraft SHA-1 hash
-3. **Authenticate with Mojang**: POST to sessionserver.mojang.com
-4. **Encrypt Data**: Encrypt shared secret and verify token with Passage's public key
+With an `auth_secret`, Passage signs a [cookie](/advanced/cookies/#authentication-cookie) that vouches for the player at other servers.
 
-```
-Client calculates:
-server_hash = minecraft_sha1(server_id + shared_secret + public_key)
+- Players can read it, but not change it. The signature is an HMAC-SHA256.
+- It contains the player's IP address and is only valid for the same address.
+- It expires, after 6 hours by default.
+- Anyone with the secret can create valid cookies for any player.
 
-Client sends to Mojang:
-POST https://sessionserver.mojang.com/session/minecraft/join
-{
-  "accessToken": "<player's session token>",
-  "selectedProfile": "<player's UUID>",
-  "serverId": "<server_hash>"
-}
-```
-
-If Mojang returns 204 No Content, authentication succeeded.
-
-### Step 4: Encryption Response
-
-Client sends encrypted data to Passage:
-
-```
-Player → Passage: Encryption Response {
-    shared_secret: RSA_encrypt(shared_secret, public_key),
-    verify_token: RSA_encrypt(verify_token, public_key)
-}
-```
-
-### Step 5: Server-Side Verification
-
-Passage verifies the client's authentication:
-
-```rust
-// Decrypt shared secret and verify token with private key
-let shared_secret = rsa_decrypt(encrypted_shared_secret, private_key);
-let decrypted_token = rsa_decrypt(encrypted_verify_token, private_key);
-
-// Verify token matches what we sent
-assert_eq!(verify_token, decrypted_token);
-
-// Calculate same server hash
-let server_hash = minecraft_sha1("", shared_secret, encoded_public_key);
-
-// Query Mojang to verify client authenticated
-let profile = GET https://sessionserver.mojang.com/session/minecraft/hasJoined
-    ?username={username}
-    &serverId={server_hash}
-```
-
-Mojang returns the player profile if authentication succeeded:
-
-```json
-{
-  "id": "8667ba71b85a4004af54457a9734eed7",
-  "name": "Steve",
-  "properties": [
-    {
-      "name": "textures",
-      "value": "<base64 skin/cape data>",
-      "signature": "<cryptographic signature>"
-    }
-  ]
-}
-```
-
-### Step 6: Enable Encryption
-
-Both sides now enable AES-128-CFB8 encryption using the shared secret:
-
-```rust
-// Create cipher pair (uses same key for both directions)
-let encryptor = Aes128Cfb8::new(shared_secret, shared_secret);
-let decryptor = Aes128Cfb8::new(shared_secret, shared_secret);
-
-// All further packets are encrypted
-```
-
-```
-Passage → Player: Login Success {
-    uuid: "8667ba71-b85a-4004-af54-457a9734eed7",
-    username: "Steve",
-    properties: [...]
-}
-```
-
-Connection is now fully authenticated and encrypted.
-
-### Minecraft 26.4 and Later
-
-From 26.4 (protocol `778`) on, the RSA handshake above is replaced by an X25519 key exchange. Passage
-picks the flow by the client's protocol version, so clients from 1.20.5 to 26.3 keep using the RSA
-handshake unchanged.
-
-```
-Passage → Player: Encryption Request {
-    salt: <random 64-bit value>,
-    server_id: "server",
-    public_key: <fresh X25519 key per login, X.509 encoded>,
-    should_authenticate: <false if an auth cookie or the route already vouches for the player>
-}
-Player → Passage: Encryption Response {
-    public_key: <client's X25519 key>,
-    signature: <HMAC-SHA256 over the exchange>
-}
-```
-
-1. Both sides derive the shared secret with X25519, and from it with HKDF-SHA256 a separate AES key
-   per direction plus two HMAC keys. The IVs are derived from the signature.
-2. Passage checks the client's signature. It covers the protocol version, salt, both keys, both names
-   and the `should_authenticate` flag, so a client that saw anything else is refused.
-3. The `serverId` for the session server is a base32hex HMAC of both keys, which the client and
-   Passage derive the same way. Authentication adapters receive it instead of the shared secret.
-4. Only once the player is authenticated does Passage send `Apply Options` with the encryption flag.
-   The client confirms with `Options Applied`, and from then on both directions are encrypted with
-   AES-128-CFB8, each with its own key and IV.
-
-Until that point the connection is unencrypted, so a refusal during authentication is readable by the
-client.
-
-## Cryptographic Details
-
-### RSA Key Generation
-
-Passage generates a 1024-bit RSA keypair at startup:
-
-```rust
-// Uses OS random number generator (SysRng)
-let mut rng = SysRng;
-let private_key = RsaPrivateKey::new(&mut rng, 1024)?;
-let public_key = RsaPublicKey::from(&private_key);
-```
-
-The same keypair is used for all connections throughout Passage's lifetime.
-
-### Minecraft Hash Function
-
-Minecraft uses a special SHA-1 hash format with signed byte representation:
-
-```rust
-fn minecraft_hash(server_id: &str, shared_secret: &[u8], public_key: &[u8]) -> String {
-    let mut hasher = Sha1::new();
-    hasher.update(server_id);        // Empty by default, configurable per route
-    hasher.update(shared_secret);    // 16 bytes
-    hasher.update(public_key);       // DER-encoded RSA public key
-
-    // Convert to signed BigInt and represent in hex (Minecraft-specific)
-    BigInt::from_signed_bytes_be(&hasher.finalize()).to_str_radix(16)
-}
-```
-
-This produces hashes like `-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1`.
-
-### AES-128-CFB8 Encryption
-
-After authentication, all packets are encrypted with AES-128 in CFB8 mode:
-
-- **Algorithm**: AES (Advanced Encryption Standard)
-- **Key size**: 128 bits (16 bytes)
-- **Mode**: CFB8 (Cipher Feedback, 8-bit)
-- **Key**: The shared secret (same 16 bytes)
-- **IV**: The shared secret (same 16 bytes) - unusual but per Minecraft protocol
-
-```rust
-// Both encryption and decryption use the same key and IV
-let key = shared_secret;  // 16 bytes
-let iv = shared_secret;   // 16 bytes (same!)
-
-let encryptor = Aes128Cfb8Enc::new_from_slices(key, iv)?;
-let decryptor = Aes128Cfb8Dec::new_from_slices(key, iv)?;
-```
-
-Every packet after Login Success is encrypted/decrypted byte-by-byte.
-
-## Authentication Cookies
-
-To speed up reconnections, Passage optionally uses HMAC-signed authentication cookies.
-
-### Cookie Generation
-
-When a player successfully authenticates, Passage can store authentication data in a cookie:
-
-```rust
-const AUTH_COOKIE_KEY: &str = "passage:authentication";
-const AUTH_COOKIE_EXPIRY: Duration = 6 hours;
-
-// Sign the profile data with HMAC-SHA256
-fn sign_cookie(profile: &Profile, secret: &[u8]) -> Vec<u8> {
-    let data = serialize(profile);  // Profile as bytes
-    let mac = HmacSha256::new(secret);
-    mac.update(&data);
-    let signature = mac.finalize();
-
-    // Cookie format: [32-byte signature][profile data]
-    [signature, data].concat()
-}
-```
-
-The signature prevents tampering - if the cookie is modified, the signature won't match.
-
-### Cookie Verification
-
-On reconnection, if the client presents a valid cookie:
-
-```rust
-fn verify_cookie(cookie: &[u8], secret: &[u8]) -> Option<Profile> {
-    if cookie.len() < 32 {
-        return None;
-    }
-
-    let (signature, data) = cookie.split_at(32);
-
-    // Verify HMAC signature
-    let mac = HmacSha256::new(secret);
-    mac.update(data);
-    if !mac.verify(signature).is_ok() {
-        return None;
-    }
-
-    // Deserialize profile
-    deserialize(data)
-}
-```
-
-If valid, Passage skips Mojang authentication entirely, reducing connection time from ~500ms to ~50ms.
-
-### Cookie Security
-
-- **Signed with HMAC-SHA256**: Cannot be forged without the secret key
-- **Secret key**: Configured in `auth_secret` (loaded from file or env var)
-- **Expiry**: 6 hours by default (`auth_cookie_expiry`)
-- **Client binding**: The cookie records the client address and is rejected if the connecting IP differs
-- **Transmitted**: In Minecraft's cookie storage packet (introduced in 1.20.5)
-- **Scope**: Every server that knows the same `auth_secret` can verify the cookie. That is deliberate --
-  it lets backend servers accept the identity Passage established without contacting Mojang again.
-  Conversely, anyone holding the secret can mint valid cookies, so treat it like a signing key.
-
-### Session Cookies
-
-Passage also issues an unsigned session cookie that carries a session UUID, the address the client
-originally connected to, and the W3C trace context for distributed tracing:
-
-```rust
-const SESSION_COOKIE_KEY: &str = "passage:session";
-```
-
-Because it is not signed, it may be tampered with by the client and must never be trusted for
-authorization decisions. See [Cookies](/advanced/cookies/) for the full field reference and for how
-backend servers should integrate with both cookies.
-
-## Security Properties
-
-### Why This is Secure
-
-1. **Mojang Validation**: Only players with valid Mojang accounts can authenticate
-2. **No Credential Exposure**: Passage never sees the player's password or access token
-3. **Man-in-the-Middle Protection**: RSA + session server validation prevents MITM
-4. **Encrypted Communication**: AES-128 protects all data after authentication
-5. **Replay Protection**: Each connection uses a unique shared secret and verify token
-6. **Cookie Integrity**: HMAC ensures cookies can't be forged or tampered with
-
-### What Passage Can See
-
-After authentication, Passage has access to:
-- Player's UUID
-- Player's username
-- Player's skin/cape (texture properties)
-- All encrypted packets (since Passage has the shared secret)
-
-### What Passage Cannot See
-
-- Player's Mojang account password
-- Player's Mojang access token
-- Player's email address
-- Payment information
-
-## Chat Signing Preservation
-
-Unlike traditional proxies, Passage preserves Mojang's chat signing:
-
-**Traditional Proxies:**
-- Must decrypt, modify, and re-encrypt all packets
-- Break the chat signing chain
-- Cannot preserve cryptographic signatures
-
-**Passage:**
-- Only handles login/configuration phase
-- Transfers player directly to backend server
-- Backend receives the original, signed chat messages
-- Full chat signing support out of the box
-
-This means:
-- ✅ Chat reporting works correctly
-- ✅ Signed messages are cryptographically verifiable
-- ✅ Server operators can trust message authenticity
-
-## Authentication Adapters
-
-The authentication behavior described above (full Mojang authentication) is the **default** (`type: mojang`). Passage supports configurable authentication on a per-route basis:
-
-| Type | Description |
-|------|-------------|
-| `mojang` (default) | Full Mojang authentication as described above |
-| `disabled` | Skip authentication entirely (for testing only) |
-| `fixed` | Return a fixed player profile (for testing only) |
-| `grpc` | Delegate authentication to an external gRPC service |
-
-See the [Authentication Adapter](/adapters/authentication/) documentation for configuration details.
-
-:::caution
-Disabling or replacing Mojang authentication removes important security guarantees. Only use `disabled` or `fixed` in development environments. The `grpc` adapter should still implement proper authentication logic.
+:::danger[Do not mix test routes and the secret]
+If one route uses `disabled` or `fixed` authentication, Passage signs cookies for people who only claim to be someone. The cookie says so, and Passage does not accept it on routes with another authentication. Your servers have to [check this themselves](/advanced/cookies/#check-it-on-your-servers). Up to 2.0.0-rc8, the cookie does not say it, and all routes and servers with the same secret accept it. The safest way is to run such routes on a separate instance without a secret.
 :::
 
-## Offline Mode (Not Supported by Default)
+The [session cookie](/advanced/cookies/#session-cookie) is not signed. Never base a decision on it.
 
-With the default `mojang` authentication adapter, Passage requires all players to have valid Mojang accounts. This is a security feature, not a limitation.
+## Signed chat
 
-If you need offline mode, you should use a traditional proxy like Velocity or BungeeCord. Alternatively, you can implement a custom authentication flow using the `grpc` authentication adapter.
+Since 1.19, clients sign their messages, so that nobody can change them unnoticed. Modern proxies pass signed messages on, but run into trouble as soon as a plugin wants to change or suppress one. Passage never sees any messages. Whether signatures are required is up to your server, with `enforce-secure-profile`.
 
-## Security Best Practices
+The option [`enforces_secure_chat`](/adapters/status/#fixed-default) of the status adapter only determines what the server list claims about that. Set it to match your servers.
 
-### Auth Secret Management
+## What Passage knows about players
 
-```bash
-# Generate a strong secret
-openssl rand -base64 32 > config/auth_secret
+Passage processes the name, UUID, skin and IP address of every player, as well as their language and other client settings. It does not store any of this, but it does appear in [logs and traces](/advanced/observability/#personal-data).
 
-# Secure file permissions
-chmod 600 config/auth_secret
+## Players without a Minecraft account
 
-# Never commit to version control
-echo "config/auth_secret" >> .gitignore
-```
+Passage does not support them. `disabled` authentication lets everyone in under any name, including those of your admins, and is meant for testing only. A service of your own does not help either, because the client contacts Mojang before Passage asks the service.
 
-### In Kubernetes
+## Encryption in detail
 
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: passage-auth-secret
-type: Opaque
-data:
-  auth_secret: <base64-encoded secret>
----
-apiVersion: apps/v1
-kind: Deployment
-spec:
-  template:
-    spec:
-      containers:
-      - name: passage
-        env:
-        - name: AUTH_SECRET_FILE
-          value: /run/secrets/auth-secret
-        volumeMounts:
-        - name: auth-secret
-          mountPath: /run/secrets
-          readOnly: true
-      volumes:
-      - name: auth-secret
-        secret:
-          secretName: passage-auth-secret
-```
+Everything after the key exchange is encrypted with AES-128 in CFB8 mode, as Minecraft prescribes. How both sides agree on the key depends on the version of the client:
 
-### Monitoring
+| | Up to 26.3 | From 26.4 |
+|---|---|---|
+| Key exchange | The client chooses a key and encrypts it with the RSA key of Passage | Both sides derive the key with X25519 |
+| Lifetime of Passage's key | Until Passage restarts. 1024 bits | One login |
+| Encryption starts | Right after the key exchange | After the player has been verified |
+| Later decryption of recorded traffic | Possible for someone who obtains the RSA key | Not possible, because the keys no longer exist |
 
-Monitor authentication metrics:
-- Authentication success/failure rate
-- Mojang API latency
-- Cookie hit rate (if using cookies)
-- Encryption errors
+Older clients expect RSA with 1024 bits, so Passage cannot use a longer key. This key is generated when it is first needed and never written to disk.
 
-## Troubleshooting
+The encryption ends with the transfer. The connection to your server is a new one, which that server encrypts if it runs in online mode.
 
-### "Invalid session" error
+<details>
+<summary>Details of the key exchange from 26.4 on</summary>
 
-**Cause:** Client's session token is invalid or expired
+1. Passage sends a fresh X25519 key, a random salt, and whether the client should contact Mojang. It should not if a cookie has already proven who the player is, or if the route uses `disabled` or `fixed` authentication.
+2. The client answers with its own X25519 key and a signature. This is an HMAC-SHA256 over the protocol version, the salt, both keys, both names and the question of whether to contact Mojang. If any of it was changed on the way, Passage closes the connection.
+3. Both sides derive the shared secret, and from it with HKDF-SHA256 one AES key for each direction and the keys for the signatures.
+4. The hash for Mojang is derived from both public keys. Authentication services receive it as `server_hash`.
+5. When the player has been verified, Passage asks the client to turn on encryption. The client confirms, and both directions are encrypted from then on.
 
-**Solution:**
-- Player needs to restart Minecraft client
-- Check Mojang services are online
-- Verify server is in online mode
+</details>
 
-### "Failed to verify username"
+## Report a vulnerability
 
-**Cause:** Mojang session servers rejected the authentication
-
-**Possible reasons:**
-- Player isn't logged into Minecraft
-- Network issues reaching sessionserver.mojang.com
-- Mojang services are down
-- Player's account is suspended
-
-**Solution:**
-- Check Mojang service status
-- Verify network connectivity to Mojang
-- Player should re-authenticate in launcher
-
-### Authentication takes too long
-
-**Cause:** High latency to Mojang's session servers
-
-**Solution:**
-- Enable authentication cookies to skip Mojang on reconnects
-- Check network latency to sessionserver.mojang.com
-- Consider geographic factors (Mojang servers are centralized)
-
-### Cookie authentication not working
-
-**Causes:**
-- `auth_secret` not configured or changed
-- Cookie expired (>6 hours old)
-- Cookie was tampered with
-
-**Solution:**
-- Verify `auth_secret` is configured consistently
-- Check cookie expiry time
-- Ensure secure transmission of cookies
-
-## Performance Impact
-
-Typical authentication timing:
-
-| Phase | Duration | Notes |
-|-------|----------|-------|
-| RSA key exchange | <1ms | One-time at startup |
-| Client calculates hash | ~10ms | Client-side |
-| Mojang authentication | 100-500ms | Network latency |
-| Server verification | 100-500ms | Network latency |
-| Enable encryption | <1ms | Local operation |
-| **Total (first time)** | **~200-1000ms** | **Mostly network** |
-| **With cookie** | **~50ms** | **No Mojang API** |
-
-The majority of time is spent waiting for Mojang's APIs. This is unavoidable for first-time connections.
+Please do not open a public issue. Write to [security@scrayos.net](mailto:security@scrayos.net) instead, as described in our [security policy](https://github.com/scrayosnet/passage/blob/main/SECURITY.md).

@@ -1,98 +1,134 @@
 ---
 title: Installation
-description: Install Passage on your server using Docker, binary, or Kubernetes.
+description: Install Passage with Docker, as a binary, on Kubernetes or with Pelican.
+sidebar:
+    order: 2
 ---
 
-Installation methods for Passage. For a complete setup guide, see [Getting Started](/setup/).
+Passage is a single program without any dependencies. It needs a [configuration file](/setup/configuration-basics/) and one open TCP port. If you are new here, start with [Getting Started](/setup/).
+
+:::note[Which version?]
+This documentation describes version 2, which is available as a release candidate. GitHub marks release candidates as pre-releases, so its "latest" release is still the older 0.3.1 with a different configuration. The Docker tag `latest` points to the newest release candidate.
+:::
 
 ## Docker
 
-```bash
-docker run -d \
-  --name passage \
-  -p 25565:25565 \
-  -v ./config:/config \
-  ghcr.io/scrayosnet/passage:latest
-```
-
-Or with Docker Compose:
-
 ```yaml
+# compose.yaml
 services:
   passage:
     image: ghcr.io/scrayosnet/passage:latest
-    ports:
-      - "25565:25565"
-    volumes:
-      - ./config:/config
+    platform: linux/amd64 # There is no image for ARM yet
+    ports: ["25565:25565"]
+    volumes: ["./config:/config:ro"]
     restart: unless-stopped
 ```
 
+```bash
+docker compose up -d
+```
+
+Put your configuration into `config/config.yaml`. For production, replace `latest` with a [version](https://github.com/scrayosnet/passage/releases) such as `2.0.0-rc8`, so that updates only happen when you want them.
+
+To update, run `docker compose pull && docker compose up -d`. Players who are already on your servers do not notice it.
+
+The image is only available for x86_64. It contains nothing but the program. There is no shell for `docker exec`.
+
 ## Binary
 
-Every release publishes prebuilt archives on [GitHub Releases](https://github.com/scrayosnet/passage/releases):
+The [releases](https://github.com/scrayosnet/passage/releases) contain builds for these platforms:
 
-| Platform | Asset |
-|----------|-------|
+| Platform | File |
+|----------|------|
 | Linux (x86_64, glibc) | `passage-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS (Intel) | `passage-x86_64-apple-darwin.tar.gz` |
 | Windows (x86_64) | `passage-x86_64-pc-windows-msvc.zip` |
 
 ```bash
-# Linux
-wget https://github.com/scrayosnet/passage/releases/latest/download/passage-x86_64-unknown-linux-gnu.tar.gz
+VERSION=2.0.0-rc8
+curl -LO "https://github.com/scrayosnet/passage/releases/download/v$VERSION/passage-x86_64-unknown-linux-gnu.tar.gz"
 tar -xzf passage-x86_64-unknown-linux-gnu.tar.gz
-chmod +x passage
-sudo mv passage /usr/local/bin/passage
+sudo install passage /usr/local/bin/passage
 ```
 
-:::note[x86_64 only]
-Prebuilt binaries and the published container image are `x86_64` only -- there are currently no `aarch64` builds for Linux or Apple Silicon. On those platforms, build from source as shown below.
-:::
+There are no builds for ARM yet. [Build from source](#from-source) on such a machine. If the program complains about a missing `GLIBC` version, your distribution is too old for it, and Docker is the easiest way out.
 
-Build from source (requires Rust 1.95 or newer and `protoc` for the gRPC adapters):
+### Run it with systemd
+
+Create a user and a directory for the configuration:
+
+```bash
+sudo useradd --system --no-create-home passage
+sudo mkdir -p /opt/passage/config
+```
+
+Put `config.yaml` into that directory and create the service:
+
+```ini
+# /etc/systemd/system/passage.service
+[Unit]
+Description=Passage
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=passage
+WorkingDirectory=/opt/passage
+ExecStart=/usr/local/bin/passage
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now passage
+journalctl -u passage -f
+```
+
+Passage looks for `config/config.yaml` and `config/auth_secret` in its working directory. If you use a secret, the user `passage` has to be able to read it: `sudo chown passage /opt/passage/config/auth_secret`.
+
+## Kubernetes
+
+There is an official Helm chart. The [Kubernetes guide](/setup/kubernetes/) explains how to configure it.
+
+## From source
+
+You need [Rust](https://rustup.rs/) 1.95 or newer, and `protoc` for the gRPC adapters.
 
 ```bash
 git clone https://github.com/scrayosnet/passage.git
 cd passage
 cargo build --release --locked
-# Binary at target/release/passage
 ```
 
-To build a leaner binary, disable the adapters you don't need:
+The program is then at `target/release/passage`.
+
+You can leave out what you do not need. This build only contains the HTTP adapters, which include the check at Mojang, and does not need `protoc`:
 
 ```bash
-# Only the built-in fixed/disabled adapters, no Sentry
-cargo build --release --no-default-features
+cargo build --release --locked --no-default-features --features adapters-http
 ```
 
-## Kubernetes
-
-The recommended way to deploy Passage on Kubernetes is via the official Helm Chart:
-
-```sh
-helm install passage oci://ghcr.io/scrayosnet/helm/passage \
-  --version 1.0.0 \
-  --namespace passage --create-namespace
-```
-
-See the [Kubernetes Guide](/setup/kubernetes/) for the full setup including Agones integration, load balancer
-configuration, and production hardening.
+| Feature | Contains |
+|---------|----------|
+| `adapters-http` | Mojang authentication and HTTP status. Without it, every route needs another `authentication` |
+| `adapters-grpc` | All gRPC adapters |
+| `adapters-dns` | DNS discovery |
+| `adapters-agones` | Agones discovery |
+| `sentry` | Error reports to Sentry |
 
 ## Pelican
 
-A community-maintained [Pelican](https://pelican.dev/) egg is available, created by community member
-[@Crayson09](https://github.com/Crayson09). It automates downloading the latest Passage release and
-sets up the configuration directory on installation.
+[@Crayson09](https://github.com/Crayson09) maintains an egg for the [Pelican](https://pelican.dev/) panel. It downloads the newest release, including release candidates, and binds Passage to the port that the panel assigns.
 
-Import the egg JSON into your Pelican panel and create a new server from it. The egg will:
+1. Save the following as `egg-passage.json` and import it in the admin area under **Eggs**.
+2. Create a server from it.
+3. Replace the content of `config/config.yml` with your own configuration **before the first start**. The egg installs an example that refers to services you do not have, so Passage would exit right away.
 
-- Download the latest Passage binary from GitHub Releases during installation
-- Place a copy of the example config at `config/config.yml`
-- Start Passage via `./passage` on server startup
-- Automatically bind to the port assigned by Pelican (`{{server.allocations.default.port}}`)
-
-**Egg JSON** (import via Pelican panel → Admin → Nests → Import Egg):
+<details>
+<summary>Show the egg</summary>
 
 ```json
 {
@@ -133,30 +169,4 @@ Import the egg JSON into your Pelican panel and create a new server from it. The
 }
 ```
 
-After installation, edit `config/config.yml` via the Pelican file manager to configure your backend
-servers before starting the egg.
-
-## Systemd Service (Linux)
-
-```ini
-# /etc/systemd/system/passage.service
-[Unit]
-Description=Passage Minecraft Transfer Router
-After=network.target
-
-[Service]
-Type=simple
-User=minecraft
-ExecStart=/usr/local/bin/passage
-WorkingDirectory=/opt/passage
-Restart=always
-Environment="CONFIG_FILE=/opt/passage/config/config.yaml"
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now passage
-```
+</details>
