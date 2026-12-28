@@ -48,8 +48,8 @@ opentelemetry = { version = "0.33", features = ["trace", "metrics", "logs"] }
 opentelemetry_sdk = { version = "0.33" }
 opentelemetry-semantic-conventions = { version = "0.33", features = ["semconv_experimental"] }
 opentelemetry-otlp = { version = "0.33", features = ["http-proto", "metrics", "trace"] }
-sentry = { version = "0.48", default-features = false }
-sentry-tracing = { version = "0.48" }
+sentry = { version = "0.49", default-features = false }
+sentry-tracing = { version = "0.49" }
 tonic = { version = "0.14" }
 tonic-prost = { version = "0.14" }
 prost = { version = "0.14" }

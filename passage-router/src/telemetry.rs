@@ -22,12 +22,16 @@ use opentelemetry_semantic_conventions::{
     SCHEMA_URL,
     attribute::{DEPLOYMENT_ENVIRONMENT_NAME, SERVICE_INSTANCE_ID, SERVICE_VERSION},
 };
+#[cfg(feature = "sentry")]
+use sentry_tracing::{BreadcrumbLayer, ErrorLayer, SpanLayer};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use tracing::level_filters::LevelFilter;
 use tracing::{info, warn};
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetryLayer};
 use tracing_subscriber::EnvFilter;
+#[cfg(feature = "sentry")]
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 use uuid::Uuid;
 
@@ -119,12 +123,10 @@ pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Er
     let sentry_guard = config.sentry.as_ref().map(|sentry_config| {
         sentry::init((
             sentry_config.address.clone(),
-            sentry::ClientOptions {
-                debug: sentry_config.debug,
-                release: sentry::release_name!(),
-                environment: Some(std::borrow::Cow::Owned(sentry_config.environment.clone())),
-                ..sentry::ClientOptions::default()
-            },
+            sentry::ClientOptions::new()
+                .debug(sentry_config.debug)
+                .maybe_release(sentry::release_name!())
+                .environment(sentry_config.environment.clone()),
         ))
     });
 
@@ -214,7 +216,16 @@ pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Er
         );
 
     #[cfg(feature = "sentry")]
-    let subscriber = subscriber.with(sentry_tracing::layer());
+    let subscriber = subscriber
+        .with(SpanLayer::new().with_filter(LevelFilter::INFO))
+        // errors become issues, warnings and infos the breadcrumbs that lead up to them
+        .with(BreadcrumbLayer::new().with_filter(filter_fn(|metadata| {
+            matches!(
+                *metadata.level(),
+                tracing::Level::WARN | tracing::Level::INFO
+            )
+        })))
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR));
 
     subscriber.init();
 
