@@ -69,3 +69,35 @@ jobs:
         xvfb-run -a
         cargo test -p passage --test client_conformance
         -- --ignored --nocapture --test-threads=1
+
+  # Whole logins against the shipped binary, which fail the run if a single one goes wrong. The numbers
+  # are only in the log: a shared runner is too uneven to compare them from one night to the next.
+  load:
+    name: Load
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install protoc
+      uses: arduino/setup-protoc@v3
+      with:
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Install toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: stable
+
+    - name: Rust cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: common
+        cache-all-crates: 'true'
+
+    - name: Run the load test
+      run: |
+        ulimit -n 8192
+        cargo bench -p passage --bench logins
