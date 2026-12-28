@@ -2,6 +2,7 @@ use crate::codec::FrameCodec;
 use crate::common::Phase;
 use crate::common::ProtocolVersion;
 use crate::connection::{ConnCell, ConnRef, ConnectionError, DispatchError, Dispatcher, Out};
+use crate::metrics::{packet_bytes, packet_size};
 use crate::wire::Options as WireOptions;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -313,6 +314,9 @@ where
                                 length = frame.payload.len(),
                                 "read frame",
                             );
+                            let size = frame.payload.len() as u64;
+                            packet_size::record_decoded(size);
+                            packet_bytes::add_decoded(size);
                             let gated = conn.with(|c| c.gated().then(|| c.phase()));
                             match gated {
                                 Some(phase) => conn.with(|c| {
@@ -352,6 +356,9 @@ where
             match out {
                 Out::Frame(frame) => {
                     trace!(packet = frame.name, "writing packet");
+                    let size = frame.payload.len() as u64;
+                    packet_size::record_encoded(size);
+                    packet_bytes::add_encoded(size);
                     let write = self.framed.feed(frame).map_err(Into::into);
                     guarded(shutdown, &mut self.lifetime, write).await?;
                 }
