@@ -10,10 +10,9 @@ const ADAPTER_TYPE: &str = "fixed_localization_adapter";
 
 /// Localization adapter backed by an in-memory message map.
 ///
-/// When a locale does not have a message, the adapter falls back to progressively shorter locale prefixes
-/// (e.g. `"en_us"` → `"en"`) and ultimately to `default_locale`. Case does not matter, and `-` is the
-/// same as `_`. If the key is still not found, the
-/// key itself is returned as the message.
+/// When a locale does not have a message, the adapter falls back to progressively shorter locale
+/// prefixes (e.g. `"en_us"` → `"en"`) and ultimately to `default_locale`. Case does not matter, and `-`
+/// is the same as `_`. If the key is still not found, the key itself is returned as the message.
 ///
 /// Params are substituted into the template by their name wrapped in curly braces, so the param
 /// `("preferred", "1.21.5")` replaces every occurrence of `{preferred}`. Placeholders without a

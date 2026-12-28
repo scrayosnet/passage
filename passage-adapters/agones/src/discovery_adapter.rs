@@ -228,8 +228,8 @@ fn failed_initialization(cause: Box<dyn std::error::Error + Send + Sync>) -> Ada
 /// much to do, or it cannot reach Agones right now, for example because that restarts.
 ///
 /// It also answers 503 if it lost the connection to Agones, so only the messages count that rule out
-/// that Agones got the request. Other errors do not say whether a server has been allocated before the answer got lost. Another
-/// attempt would allocate a second one, and nobody would ever join the first.
+/// that Agones got the request. After any other error, a server may already be allocated, and another
+/// attempt would allocate a second one that nobody ever joins.
 fn is_transient(err: &kube::Error) -> bool {
     let kube::Error::Api(status) = err else {
         return false;

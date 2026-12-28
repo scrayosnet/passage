@@ -590,6 +590,7 @@ async fn an_auth_cookie_of_another_player_address_is_ignored() {
         disabled,
         Some("disabled"),
         thief,
+        now() - 60,
         "Impostor",
     )
     .await;
@@ -597,50 +598,23 @@ async fn an_auth_cookie_of_another_player_address_is_ignored() {
 
 #[tokio::test]
 async fn an_auth_cookie_counts_until_it_expires() {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time runs forwards")
-        .as_secs();
+    let now = now();
     for (timestamp, expected) in [
         (now - AUTH_COOKIE_EXPIRY + 60, "Hydrofin"),
         (now - AUTH_COOKIE_EXPIRY - 60, "Impostor"),
         // The end of its validity does not fit into the number.
         (u64::MAX, "Hydrofin"),
     ] {
-        let (mut client, served) = serve_with(Some(SECRET));
-        client
-            .start_login(HOST, Intent::Transfer, "Impostor", 1)
-            .await;
-        let key = client
-            .expect::<login::ServerCookieRequestPacket>()
-            .await
-            .key;
-        let cookie = AuthCookie {
+        let scope = AuthScope::Shared("disabled".to_owned());
+        transfer_with_an_auth_cookie(
+            versions::V26_4,
+            scope,
+            Some("disabled"),
+            peer(),
             timestamp,
-            client_addr: peer(),
-            user_name: "Hydrofin".into(),
-            user_id: Uuid::from_u128(7),
-            target: None,
-            profile_properties: Vec::new(),
-            extra: [(AUTH_COOKIE_SCOPE_KEY.to_owned(), "disabled".to_owned())].into(),
-        };
-        let payload = Some(cookie.encode(Some(SECRET)).expect("encodes"));
-        client
-            .send(login::ClientCookieResponsePacket { key, payload })
-            .await;
-
-        let encryption = client.expect().await;
-        client.answer_encryption(&encryption, "Impostor").await;
-        let key = client
-            .expect::<login::ServerCookieRequestPacket>()
-            .await
-            .key;
-        client
-            .send(login::ClientCookieResponsePacket { key, payload: None })
-            .await;
-        let success = client.expect::<login::ServerLoginSuccessPacket>().await;
-        assert_eq!(success.name, expected, "issued at {timestamp}, now {now}");
-        served.abort();
+            expected,
+        )
+        .await;
     }
 }
 
@@ -697,9 +671,24 @@ async fn an_auth_cookie_of_a_service_counts_for_one_hostname() {
             ..Default::default()
         });
         let service = service.clone();
-        transfer_with_an_auth_cookie(versions::V26_4, service, Some(&issued), peer(), expected)
-            .await;
+        transfer_with_an_auth_cookie(
+            versions::V26_4,
+            service,
+            Some(&issued),
+            peer(),
+            now() - 60,
+            expected,
+        )
+        .await;
     }
+}
+
+/// The seconds since the epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time runs forwards")
+        .as_secs()
 }
 
 /// Transfers to a route without authentication with a cookie that was issued under `scope`.
@@ -709,16 +698,17 @@ async fn transfer_with_a_valid_auth_cookie(
     expected: &str,
 ) {
     let disabled = AuthScope::Shared("disabled".to_owned());
-    transfer_with_an_auth_cookie(version, disabled, scope, peer(), expected).await;
+    transfer_with_an_auth_cookie(version, disabled, scope, peer(), now() - 60, expected).await;
 }
 
 /// Transfers "Impostor" to a route of `route_scope`, with a cookie for "Hydrofin" that was issued
-/// under `scope` to a client at `client_addr`, and expects to be logged in as `expected`.
+/// under `scope` to a client at `client_addr` at the time `issued`, and expects to be logged in as `expected`.
 async fn transfer_with_an_auth_cookie(
     version: ProtocolVersion,
     route_scope: AuthScope,
     scope: Option<&str>,
     client_addr: SocketAddr,
+    issued: u64,
     expected: &str,
 ) {
     let routes = routes_scoped(route_scope.clone());
@@ -735,11 +725,6 @@ async fn transfer_with_an_auth_cookie(
     let request = client.expect::<login::ServerCookieRequestPacket>().await;
     assert_eq!(request.key, AuthCookie::KEY);
 
-    let issued = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time runs forwards")
-        .as_secs()
-        - 60;
     let cookie = AuthCookie {
         timestamp: issued,
         client_addr,
@@ -782,7 +767,7 @@ async fn transfer_with_an_auth_cookie(
     let success = client.expect::<login::ServerLoginSuccessPacket>().await;
     assert_eq!(
         success.name, expected,
-        "the signed name, unless the cookie does not count"
+        "the signed name, unless the cookie does not count, issued at {issued}"
     );
 
     // The next cookie names the scope of this route, unless it only passes on one without a scope.
@@ -805,7 +790,7 @@ async fn transfer_with_an_auth_cookie(
             ..Default::default()
         });
         assert_eq!(cookie.extra[AUTH_COOKIE_SCOPE_KEY], here);
-        assert!(cookie.timestamp > issued);
+        assert_ne!(cookie.timestamp, issued);
     } else {
         assert!(cookie.extra.is_empty());
         assert_eq!(cookie.timestamp, issued);
