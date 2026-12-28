@@ -66,6 +66,16 @@ header .social-icons a {
     color: var(--sl-color-gray-2);
 }
 
+/* Center the text between the two sidebars and keep the search aligned with it. Starlight moves both to the right. */
+@media (min-width: 72rem) {
+    :root[data-has-sidebar][data-has-toc] .main-pane {
+        --sl-content-margin-inline: auto;
+    }
+    :root[data-has-sidebar][data-has-toc] header.header > .header {
+        --__main-column-fr: calc((100% + 2 * var(--sl-nav-pad-x) - var(--sl-sidebar-width) - var(--sl-content-inline-start, 0rem) - var(--sl-content-width)) / 4);
+    }
+}
+
 /* Buttons */
 .sl-link-button {
     padding: 0.75rem 1.25rem;
