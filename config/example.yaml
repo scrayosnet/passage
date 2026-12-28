@@ -40,10 +40,11 @@ routes:
       - op: "equals"
         key: "status"
         value: "online"
-    # Next, the servers are passed to a gRPC adapter that may alter the servers in any way. This
-    # could further filter the servers, inject additional information, or reorder them.
-    - type: grpc
-      address: "http://127.0.0.1:50051"
+    # Next, the servers could be passed to a gRPC adapter that may alter the servers in any way. This
+    # could further filter the servers, inject additional information, or reorder them. The service
+    # has to be reachable when Passage starts.
+    # - type: grpc
+    #   address: "http://127.0.0.1:50051"
     # Lastly, the servers are sorted such that the fullest server with space remaining ends up first
     # and is therefore selected. This allows for incremental filling of servers. The `field` names
     # the target metadata key holding the current player count.

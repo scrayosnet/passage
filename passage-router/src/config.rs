@@ -13,8 +13,8 @@
 //! an environment variable defaulting to `PASSAGE`. That means the nested config field `rate_limiter.limit`
 //! can be overwritten by the environment variable `PASSAGE_RATE_LIMITER_LIMIT`.
 //!
-//! Environment variables are best suited for flat, top-level fields. Nested structures such as
-//! [`Routes`] and their adapters should be configured through a configuration file.
+//! [`Routes`] and their adapters can only be configured through a configuration file. Unknown
+//! variables are ignored, because Kubernetes adds some of its own for a service named `passage`.
 //!
 //! ## Layer 2 (Auth Secret File) \[optional\]
 //!
@@ -44,7 +44,9 @@
 
 #![allow(clippy::derivable_impls)]
 
-use config::{ConfigError, Environment, File, FileStoredFormat, Format, Map, Value, ValueKind};
+use config::{
+    ConfigError, Environment, File, FileStoredFormat, Format, Map, Source, Value, ValueKind,
+};
 use passage_adapters::authentication::Profile;
 use passage_adapters::backoff::ExponentialBackoff;
 use passage_adapters::{Protocol, Target};
@@ -62,6 +64,12 @@ macro_rules! hashmap {
 
 /// The max packet length in bytes. Larger packets from clients are rejected.
 pub const DEFAULT_MAX_PACKET_LENGTH: usize = 10_000;
+
+/// The durations in seconds that make sense. Far longer ones overflow the clock.
+const DURATION: std::ops::RangeInclusive<u64> = 1..=365 * 24 * 60 * 60;
+
+/// The longest server ID a client accepts.
+const MAX_SERVER_ID_LEN: usize = 20;
 
 /// The default auth cookie expiry time in seconds.
 pub const DEFAULT_AUTH_COOKIE_EXPIRY: u64 = 6 * 60 * 60;
@@ -741,22 +749,72 @@ impl Config {
     pub fn read() -> Result<Self, ConfigError> {
         // the environment prefix for all `Config` fields
         let env_prefix = env::var("ENV_PREFIX").unwrap_or("passage".into());
-        // the path of the custom configuration file
-        let config_file = env::var("CONFIG_FILE").unwrap_or("config/config".into());
-        let auth_secret_file = env::var("AUTH_SECRET_FILE").unwrap_or("config/auth_secret".into());
+        // the path of the custom configuration file, which has to exist if it was asked for
+        let config_file = path_variable("CONFIG_FILE")?;
+        let auth_secret_file = path_variable("AUTH_SECRET_FILE")?;
 
         let s = config::Config::builder()
             // load custom configuration from file (at runtime)
-            .add_source(File::with_name(&config_file).required(false))
-            .add_source(File::new(&auth_secret_file, AuthSecretFile).required(false))
-            // add in config from the environment (with a prefix of APP)
-            // e.g. `PASSAGE_DEBUG=1` would set the `debug` key, on the other hand,
-            // `PASSAGE_CACHE_REDIS_ENABLED=1` would enable the redis cache.
-            .add_source(Environment::with_prefix(&env_prefix).separator("_"))
+            .add_source(CanonicalKeys(
+                File::with_name(config_file.as_deref().unwrap_or("config/config"))
+                    .required(config_file.is_some()),
+            ))
+            .add_source(
+                File::new(
+                    auth_secret_file.as_deref().unwrap_or("config/auth_secret"),
+                    AuthSecretFile,
+                )
+                .required(auth_secret_file.is_some()),
+            )
+            // add in config from the environment (e.g. `PASSAGE_RATE_LIMITER_LIMIT=30`)
+            .add_source(FieldVariables(Environment::with_prefix(&env_prefix)))
             .build()?;
 
         // you can deserialize (and thus freeze) the entire configuration as
         s.try_deserialize()
+    }
+
+    /// Checks the values that would otherwise only cause trouble once Passage is running.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the first invalid field.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let fail = |message: &str| Err(ConfigError::Message(message.to_owned()));
+
+        // Everybody knows the empty key, so everybody could sign cookies with it.
+        if self
+            .auth_secret
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return fail("`auth_secret` must not be empty, remove it to disable auth cookies");
+        }
+        if !DURATION.contains(&self.timeout) {
+            return fail("`timeout` must be between 1 second and 1 year");
+        }
+        if self.system_observer_interval == Some(0) {
+            return fail("`system_observer_interval` must be greater than zero");
+        }
+        if self.max_packet_length == 0 {
+            return fail("`max_packet_length` must be greater than zero");
+        }
+        if let Some(limiter) = &self.rate_limiter {
+            if !DURATION.contains(&limiter.duration) {
+                return fail("`rate_limiter.duration` must be between 1 second and 1 year");
+            }
+            if limiter.limit == 0 {
+                return fail("`rate_limiter.limit` must be greater than zero");
+            }
+        }
+        for route in &self.routes {
+            if let AuthenticationAdapter::Mojang(config) = &route.authentication
+                && (config.server_id.len() > MAX_SERVER_ID_LEN || !config.server_id.is_ascii())
+            {
+                return fail("`server_id` must be at most 20 ASCII characters");
+            }
+        }
+        Ok(())
     }
 
     /// Renders the JSON schema of this configuration, pretty-printed so that the generated
@@ -769,6 +827,123 @@ impl Config {
     #[cfg(feature = "config-schema")]
     pub fn schema() -> serde_json::Result<String> {
         serde_json::to_string_pretty(&schemars::schema_for!(Self))
+    }
+}
+
+/// Reads a path from the environment. An empty variable counts as unset, as compose files leave it.
+fn path_variable(name: &str) -> Result<Option<String>, ConfigError> {
+    match env::var(name) {
+        Ok(path) => Ok(Some(path).filter(|path| !path.is_empty())),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(err) => Err(ConfigError::Message(format!("`{name}` is invalid: {err}"))),
+    }
+}
+
+/// Every field outside of the routes, by the path it has in a configuration file.
+const FIELDS: &[&str] = &[
+    "address",
+    "timeout",
+    "max_packet_length",
+    "auth_cookie_expiry",
+    "auth_secret",
+    "system_observer_interval",
+    "sentry.debug",
+    "sentry.environment",
+    "sentry.address",
+    "otel.environment",
+    "otel.traces.address",
+    "otel.traces.token",
+    "otel.metrics.address",
+    "otel.metrics.token",
+    "otel.logs.address",
+    "otel.logs.token",
+    "rate_limiter.duration",
+    "rate_limiter.limit",
+    "proxy_protocol.allow_v1",
+    "proxy_protocol.allow_v2",
+];
+
+/// Reduces a key to what all of its spellings share: `max_packet_length` and `maxpacketlength` are
+/// the same field, and so are `otel` and `opentelemetry`.
+fn squash(key: &str) -> String {
+    key.replace(['_', '.'], "").replace("opentelemetry", "otel")
+}
+
+/// Renames the fields below `prefix` to the names in [`FIELDS`]. A field that is set by several
+/// sources under different names would otherwise count as a duplicate.
+fn canonicalize(
+    prefix: &str,
+    table: Map<String, Value>,
+) -> Result<Map<String, Value>, ConfigError> {
+    let mut canonical = Map::new();
+    for (key, mut value) in table {
+        let squashed = squash(&key);
+        let name = FIELDS
+            .iter()
+            .filter_map(|field| field.strip_prefix(prefix)?.split('.').next())
+            .find(|name| squash(name) == squashed)
+            .map_or(key, ToOwned::to_owned);
+        let path = format!("{prefix}{name}");
+        if let ValueKind::Table(table) = value.kind {
+            value.kind = ValueKind::Table(canonicalize(&format!("{path}."), table)?);
+        }
+        insert_once(&mut canonical, name, value, &path)?;
+    }
+    Ok(canonical)
+}
+
+/// Inserts a field, unless the same source has already set it under another spelling. The order of
+/// the keys is random, so there is no way to tell which one is meant.
+fn insert_once(
+    fields: &mut Map<String, Value>,
+    name: String,
+    value: Value,
+    path: &str,
+) -> Result<(), ConfigError> {
+    match fields.insert(name, value) {
+        None => Ok(()),
+        Some(_) => Err(ConfigError::Message(format!(
+            "`{path}` is set twice, in different spellings"
+        ))),
+    }
+}
+
+/// A source whose fields may be written in any of their spellings.
+#[derive(Debug, Clone)]
+struct CanonicalKeys<S>(S);
+
+impl<S> Source for CanonicalKeys<S>
+where
+    S: Source + Clone + Send + Sync + 'static,
+{
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError> {
+        canonicalize("", self.0.collect()?)
+    }
+}
+
+/// The environment variables that name one of the [`FIELDS`]. An underscore may separate words as
+/// well as levels, so a variable can only be understood by looking for the field it names.
+#[derive(Debug, Clone)]
+struct FieldVariables(Environment);
+
+impl Source for FieldVariables {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn collect(&self) -> Result<Map<String, Value>, ConfigError> {
+        let mut fields = Map::new();
+        for (key, value) in self.0.collect()? {
+            let key = squash(&key);
+            if let Some(field) = FIELDS.iter().find(|field| squash(field) == key) {
+                insert_once(&mut fields, (*field).to_owned(), value, field)?;
+            }
+        }
+        Ok(fields)
     }
 }
 
@@ -802,6 +977,126 @@ impl FileStoredFormat for AuthSecretFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::FileFormat;
+
+    /// Reads `yaml` and `variables` the way [`Config::read`] reads its sources.
+    fn read(yaml: &str, variables: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let variables = variables
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        config::Config::builder()
+            .add_source(CanonicalKeys(File::from_str(yaml, FileFormat::Yaml)))
+            .add_source(FieldVariables(
+                Environment::with_prefix("passage").source(Some(variables)),
+            ))
+            .build()?
+            .try_deserialize()
+    }
+
+    #[test]
+    fn variables_may_name_fields_with_several_words() {
+        let config = read(
+            "",
+            &[
+                ("PASSAGE_MAX_PACKET_LENGTH", "1"),
+                ("PASSAGE_AUTH_SECRET", "secret"),
+                ("PASSAGE_RATE_LIMITER_LIMIT", "2"),
+                ("PASSAGE_PROXY_PROTOCOL_ALLOW_V1", "false"),
+                ("PASSAGE_OTEL_TRACES_ADDRESS", "http://localhost"),
+            ],
+        )
+        .expect("reads");
+        assert_eq!(config.max_packet_length, 1);
+        assert_eq!(config.auth_secret.as_deref(), Some("secret"));
+        assert_eq!(config.rate_limiter.expect("is on").limit, 2);
+        assert!(!config.proxy_protocol.expect("is on").allow_v1);
+        assert_eq!(
+            config.otel.traces.expect("is on").address,
+            "http://localhost"
+        );
+    }
+
+    #[test]
+    fn the_spellings_without_underscores_still_work() {
+        let config = read(
+            "maxpacketlength: 1\nratelimiter: { duration: 5 }",
+            &[
+                ("PASSAGE_AUTHCOOKIEEXPIRY", "2"),
+                ("PASSAGE_RATELIMITER_LIMIT", "3"),
+                ("PASSAGE_OPENTELEMETRY_ENVIRONMENT", "test"),
+            ],
+        )
+        .expect("reads");
+        assert_eq!(config.max_packet_length, 1);
+        assert_eq!(config.auth_cookie_expiry, 2);
+        let limiter = config.rate_limiter.expect("is on");
+        assert_eq!((limiter.duration, limiter.limit), (5, 3));
+        assert_eq!(config.otel.environment, "test");
+    }
+
+    #[test]
+    fn a_variable_overwrites_the_file_whatever_the_spelling() {
+        for key in ["max_packet_length", "maxpacketlength"] {
+            for variable in ["PASSAGE_MAX_PACKET_LENGTH", "PASSAGE_MAXPACKETLENGTH"] {
+                let config = read(&format!("{key}: 1"), &[(variable, "2")]).expect("reads");
+                assert_eq!(config.max_packet_length, 2, "{key} and {variable}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_spellings_in_the_same_source_are_an_error() {
+        let file = read("timeout: 1\nmax_packet_length: 1\nmaxpacketlength: 2", &[]);
+        let variables = [("PASSAGE_AUTHSECRET", "a"), ("PASSAGE_AUTH_SECRET", "b")];
+        for (config, field) in [
+            (file, "max_packet_length"),
+            (read("", &variables), "auth_secret"),
+        ] {
+            let error = config.expect_err("is ambiguous").to_string();
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn variables_of_kubernetes_are_ignored() {
+        let variables = [
+            ("PASSAGE_PORT", "tcp://10.0.0.1:25565"),
+            ("PASSAGE_SERVICE_HOST", "10.0.0.1"),
+            ("PASSAGE_PORT_25565_TCP_ADDR", "10.0.0.1"),
+        ];
+        let config = read("timeout: 5", &variables).expect("reads");
+        assert_eq!(config.timeout, 5);
+    }
+
+    #[test]
+    fn routes_are_left_as_they_are() {
+        let config = read(
+            "routes: [{ hostname: a, status: { type: fixed, name: b } }]",
+            &[],
+        );
+        assert_eq!(config.expect("reads").routes[0].hostname, "a");
+    }
+
+    #[test]
+    fn values_that_cannot_work_are_refused() {
+        assert!(Config::default().validate().is_ok());
+        for yaml in [
+            "auth_secret: ''",
+            "auth_secret: \"\\n\"",
+            "timeout: 0",
+            "timeout: 18446744073709551615",
+            "max_packet_length: 0",
+            "rate_limiter: { limit: 0 }",
+            "routes: [{ authentication: { type: mojang, server_id: ü } }]",
+            "system_observer_interval: 0",
+            "rate_limiter: { duration: 0 }",
+            "routes: [{ authentication: { type: mojang, server_id: '123456789012345678901' } }]",
+        ] {
+            let config = read(yaml, &[]).expect("reads");
+            assert!(config.validate().is_err(), "{yaml}");
+        }
+    }
 
     #[test]
     fn every_built_in_language_has_every_message() {
@@ -821,5 +1116,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Collects the paths of all fields in `schema` that hold a single value.
+    #[cfg(feature = "config-schema")]
+    fn paths(root: &serde_json::Value, schema: &serde_json::Value, path: &str) -> Vec<String> {
+        if let Some(name) = schema["$ref"].as_str() {
+            let name = name.trim_start_matches("#/$defs/");
+            return paths(root, &root["$defs"][name], path);
+        }
+        if let Some(options) = schema["anyOf"].as_array() {
+            return paths(root, &options[0], path);
+        }
+        let Some(fields) = schema["properties"].as_object() else {
+            return vec![path.to_owned()];
+        };
+        fields
+            .iter()
+            .filter(|(name, _)| *name != "routes")
+            .flat_map(|(name, field)| {
+                let separator = if path.is_empty() { "" } else { "." };
+                paths(root, field, &format!("{path}{separator}{name}"))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "config-schema")]
+    #[test]
+    fn the_list_of_fields_is_complete() {
+        let schema = Config::schema().expect("renders");
+        let schema = serde_json::from_str(&schema).expect("is JSON");
+        let mut expected = paths(&schema, &schema, "");
+        let mut fields = FIELDS.to_vec();
+        expected.sort();
+        fields.sort_unstable();
+        assert_eq!(fields, expected);
     }
 }

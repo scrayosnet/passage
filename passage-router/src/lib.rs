@@ -66,11 +66,13 @@ pub use telemetry::{Telemetry, init_tracing};
 ///
 /// # Errors
 ///
-/// Returns an error if the address cannot be bound, a hostname pattern is not a valid regex, an
+/// Returns an error if the configuration is invalid, the address cannot be bound, a hostname pattern is not a valid regex, an
 /// adapter cannot establish its connection, or the router is misconfigured. All of these happen
 /// during startup: once the server is serving, a failure is a single connection's and not the
 /// process's.
 pub async fn start(mut config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    config.validate()?;
+
     // Build the adapters into routes first: an adapter that cannot connect should fail the start
     // rather than the first player unlucky enough to hit it.
     let routes = build_routes(&mut config).await?;
