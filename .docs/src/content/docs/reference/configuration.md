@@ -120,7 +120,7 @@ The secret that signs the [authentication cookie](/advanced/cookies/#authenticat
 
 Keep it out of the configuration file. [Turn it on](/advanced/cookies/#turn-it-on) shows how to create one. Passage reads it from `config/auth_secret`, or from the path in `AUTH_SECRET_FILE`.
 
-The whole content of the file is the secret, including spaces and line breaks. Use plain text and no raw random bytes.
+The whole content of the file is the secret, including spaces and line breaks. Use plain text and no raw random bytes: Passage refuses to start if the file is not valid UTF-8. Up to 2.0.0-rc8, it replaces the invalid bytes silently, and other servers with the same file do not accept its cookies.
 
 :::danger[Never use an empty secret]
 With an empty file or `auth_secret: ""`, Passage refuses to start. Up to 2.0.0-rc8, it signs cookies with the empty key, and anyone can forge them.
@@ -198,7 +198,7 @@ sentry:
 
 | Field | Type | Default | Environment | Description |
 |-------|------|---------|-------------|-------------|
-| `address` | string | `""` | `PASSAGE_SENTRY_ADDRESS` | The DSN of your project |
+| `address` | string | `""` | `PASSAGE_SENTRY_ADDRESS` | The DSN of your project. If it is invalid, Passage refuses to start |
 | `environment` | string | `""` | `PASSAGE_SENTRY_ENVIRONMENT` | Name of the environment |
 | `debug` | boolean | `false` | `PASSAGE_SENTRY_DEBUG` | Logs what the Sentry client does |
 
@@ -412,6 +412,8 @@ Passage exits with an error if
 - a target `address` is not an IP address with a port,
 - a gRPC service cannot be reached, or its `address` is missing,
 - a route uses Agones and there is neither a service account nor a `kubeconfig`,
+- the `auth_secret` is empty, or its file is not valid UTF-8,
+- the `address` of Sentry is not a valid DSN,
 - an interval such as `duration`, `cache_duration` or `refresh_interval` is `0`,
 - or the `address` is already in use.
 
