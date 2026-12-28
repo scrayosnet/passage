@@ -244,26 +244,37 @@ fn is_transient(err: &kube::Error) -> bool {
 
 /// Replaces the hostname that some clusters report as the address of a server with its IP address.
 /// IPv4 is preferred, because every player can reach it.
+///
+/// The hostname is only looked up if no external IP is reported, because it may resolve to a private
+/// address inside the cluster, as on AWS.
 async fn resolve_address(
     mut allocation: GameServerAllocation,
 ) -> Result<GameServerAllocation, AgonesError> {
     let identifier = allocation.metadata.name.clone().unwrap_or_default();
-    let Some(address) = allocation
-        .status
+    let Some(status) = allocation.status.as_mut() else {
+        return Ok(allocation);
+    };
+    let Some(address) = status
+        .address
         .as_mut()
-        .and_then(|status| status.address.as_mut())
         .filter(|address| address.parse::<IpAddr>().is_err())
     else {
         return Ok(allocation);
     };
 
-    let ips: Vec<IpAddr> = match tokio::net::lookup_host((address.as_str(), 0)).await {
-        Ok(addresses) => addresses.map(|address| address.ip()).collect(),
-        Err(err) => {
-            debug!(err = %err, hostname = %address, "failed to look up a game server");
-            Vec::new()
+    let external = status.addresses.iter();
+    let mut ips: Vec<IpAddr> = external
+        .filter(|address| address.kind == "ExternalIP")
+        .filter_map(|address| address.address.parse().ok())
+        .collect();
+    if ips.is_empty() {
+        match tokio::net::lookup_host((address.as_str(), 0)).await {
+            Ok(addresses) => ips.extend(addresses.map(|address| address.ip())),
+            Err(err) => {
+                debug!(err = %err, hostname = %address, "failed to look up a game server");
+            }
         }
-    };
+    }
     let ip = ips
         .iter()
         .find(|ip| ip.is_ipv4())
@@ -396,6 +407,24 @@ mod tests {
             .expect("allocates")
             .expect("a target");
         assert_eq!(target.address.to_string(), "127.0.0.1:7001");
+    }
+
+    #[tokio::test]
+    async fn the_external_ip_wins_over_what_the_hostname_resolves_to_here() {
+        // AWS resolves the public hostname of a node to its private address inside the network.
+        let (code, mut body) = allocated("localhost");
+        body["status"]["addresses"] = json!([
+            { "type": "InternalIP", "address": "127.0.0.1" },
+            { "type": "ExternalIP", "address": "203.0.113.10" },
+            { "type": "ExternalDNS", "address": "localhost" },
+        ]);
+        let (adapter, _served) = adapter(vec![(code, body)]).await;
+        let target = adapter
+            .allocate(&passage_adapters::Client::default())
+            .await
+            .expect("allocates")
+            .expect("a target");
+        assert_eq!(target.address.to_string(), "203.0.113.10:7001");
     }
 
     #[tokio::test]

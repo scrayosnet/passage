@@ -89,6 +89,10 @@ pub struct GameServerAllocationStatus {
     /// Address is the primary network address where the game server can be reached.
     pub address: Option<String>,
 
+    /// Addresses is a list of all addresses at which the game server can be reached.
+    #[serde(default)]
+    pub addresses: Vec<GameServerAddress>,
+
     /// NodeName is the name of the node that the gameserver is running on.
     pub node_name: Option<String>,
 
@@ -116,6 +120,16 @@ pub struct GameServerMetadata {
     pub labels: HashMap<String, String>,
     /// Kubernetes annotations on the game server.
     pub annotations: HashMap<String, String>,
+}
+
+/// One of the addresses of an allocated `GameServer`.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
+pub struct GameServerAddress {
+    /// What kind of address it is (e.g. `"ExternalIP"` or `"InternalDNS"`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The IP address or hostname.
+    pub address: String,
 }
 
 /// A single port exposed by an allocated `GameServer`.
