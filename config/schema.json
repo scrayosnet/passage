@@ -25,7 +25,7 @@
       "default": null
     },
     "max_packet_length": {
-      "description": "The max packet size in bytes accepted by the server.",
+      "description": "The max packet size in bytes accepted from clients. It does not limit what is sent to them.",
       "type": "integer",
       "format": "uint",
       "default": 10000,

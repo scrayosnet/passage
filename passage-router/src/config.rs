@@ -60,7 +60,7 @@ macro_rules! hashmap {
     }};
 }
 
-/// The max packet length in bytes. Larger packets are rejected.
+/// The max packet length in bytes. Larger packets from clients are rejected.
 pub const DEFAULT_MAX_PACKET_LENGTH: usize = 10_000;
 
 /// The default auth cookie expiry time in seconds.
@@ -84,7 +84,7 @@ pub struct Config {
     /// The timeout in seconds that is used for connection timeouts.
     pub timeout: u64,
 
-    /// The max packet size in bytes accepted by the server.
+    /// The max packet size in bytes accepted from clients. It does not limit what is sent to them.
     #[serde(alias = "maxpacketlength")]
     pub max_packet_length: usize,
 
