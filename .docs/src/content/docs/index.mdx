@@ -1,73 +1,175 @@
 ---
 title: Passage
-description: Minecraft Server Transfer Router
+description: Passage is a stateless transfer router for Minecraft networks. It authenticates players, picks a server and hands them over, without staying in the connection.
 template: splash
 editUrl: false
 lastUpdated: false
+head:
+  - tag: title
+    content: Passage, the Minecraft transfer router
 hero:
-  title: <div class="leading-14"><span class="text-transparent bg-clip-text bg-linear-to-r from-secondary to-primary">Passage</span><br/><span class="text-4xl text-gray-500">Minecraft Server Transfer Router</span></div>
-  tagline: The stateless, transfer-based alternative to BungeeCord, Velocity, and Gate — zero-downtime restarts, no packet transcoding, trivial horizontal scaling.
-  image:
-    alt: An orange logo, representing a wobbly portal
-    file: ../../assets/logo.svg
+  title: Send players to the right server, then get out of the way
+  tagline: Passage logs your Minecraft players in, picks a server and hands them over. No proxy stays in between that could lag, break or need a restart.
   actions:
-    - text: Get Started
-      link: /overview/
-      icon: right-arrow
-    - text: Join our Discord
-      link: https://discord.gg/xZ4wbuuKZf
-      icon: external
-      variant: minimal
-    - text: View on GitHub
+    - text: Get started
+      link: /setup/
+    - text: How it works
+      link: /overview/architecture/
+      variant: secondary
+    - text: GitHub
       link: https://github.com/scrayosnet/passage
-      icon: external
+      icon: github
       variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
-import { LinkButton } from '@astrojs/starlight/components';
+import { LinkButton, TabItem, Tabs } from '@astrojs/starlight/components';
+import Comparison from '../../components/landing/Comparison.astro';
+import ConfigTour from '../../components/landing/ConfigTour.astro';
+import Features from '../../components/landing/Features.astro';
+import Proof from '../../components/landing/Proof.astro';
+import Recording from '../../components/landing/Recording.astro';
 
-<CardGrid stagger>
-	<Card title="Stateless and proxy-less" icon="star">
-        Passage holds no connection and can therefore be updated and restarted without any downtime.
+<section class="landing-section">
 
-        <LinkButton href="/overview/architecture/" variant="minimal" icon="right-arrow">
-            Explore the architecture
-        </LinkButton>
-	</Card>
-	<Card title="Modern and Secure" icon="seti:lock">
-        Passage uses modern cryptography and makes sure that only valid players are let through.
+## It only takes part in the login
 
-        <LinkButton href="/overview/security/" variant="minimal" icon="right-arrow">
-            Read about the details
-        </LinkButton>
-	</Card>
-	<Card title="Fast and reliable" icon="seti:rust">
-        Written in Rust, Passage idles in the low double-digit MB range — compared to gigabytes for JVM-based proxies. No GC pauses, no packet transcoding overhead.
+A login takes about a second at most. After that, Passage is no longer involved.
 
-        <LinkButton href="/overview/comparison/" variant="minimal" icon="right-arrow">
-            Compare with other proxies
-        </LinkButton>
-	</Card>
-	<Card title="Fast to set up" icon="rocket">
-        Passage is ready to connect your network with your players in seconds. Batteries included!
+<Features />
 
-        <LinkButton href="/setup/installation/" variant="minimal" icon="right-arrow">
-            Install it now
-        </LinkButton>
-	</Card>
-	<Card title="Fully Customizable" icon="setting">
-        All algorithms, messages and adapters can be customized and tailored to your needs.
+</section>
 
-        <LinkButton href="/setup/configuration-basics/" variant="minimal" icon="right-arrow">
-            Explore the configuration
-        </LinkButton>
-	</Card>
-    <Card title="Scales infinitely" icon="approve-check">
-        Passage can handle an unlimited number of players without any additional effort.
+<section class="landing-section">
 
-        <LinkButton href="/advanced/scaling/" variant="minimal" icon="right-arrow">
-            Scale without downtime
-        </LinkButton>
-    </Card>
-</CardGrid>
+## What a player sees
+
+A player is on one server and is sent to another. Passage picks the new one, and the game loads the next world.
+
+<Recording />
+
+The recording is uncut. It shows the official client of Minecraft 26.4 with Passage and two servers on the same computer.
+
+</section>
+
+<section class="landing-section">
+
+## What changes when the proxy is gone
+
+Proxies relay every packet for as long as a player is online. Passage uses the transfer packet that Minecraft introduced in 1.20.5 instead, which brings advantages and drawbacks.
+
+<Comparison />
+
+If you rely on proxy plugins or older clients, read [when a proxy is the better choice](/overview/comparison/#when-to-use-passage).
+
+</section>
+
+<section class="landing-section">
+
+## A front door you can rely on
+
+If Passage fails, nobody gets in. That is why it is tested with the real game, under load and with connections that misbehave.
+
+<Proof />
+
+You can check all of it: the [test runs](https://github.com/scrayosnet/passage/actions), the [test with the official client](https://github.com/scrayosnet/passage/blob/main/tests/client_conformance.rs) and the [load test](https://github.com/scrayosnet/passage/blob/main/benches/logins.rs) are public. The load test ran on an Apple M4 that also simulated the players, and without the check at Mojang.
+
+</section>
+
+<section class="landing-section">
+
+## A whole network in one file
+
+Every hostname gets a route, and every route picks an adapter for each step. Where the built-in ones stop, your own gRPC service takes over.
+
+<ConfigTour>
+
+```yaml title="config/config.yaml"
+address: "0.0.0.0:25565"
+
+routes:
+- hostname: '^mc\.example\.net$'
+  status:
+    type: http
+    address: "https://example.net/status"
+    cache_duration: 30
+  authentication:
+    type: mojang
+  discovery:
+    type: grpc_discovery
+    address: "http://discovery:50051"
+    actions:
+    # Only consider lobbies...
+    - type: meta_filter
+      rules:
+      - key: "type"
+        op: equals
+        value: "lobby"
+    # ...and fill one up before using the next.
+    - type: player_fill_strategy
+      field: "players"
+      max_players: 50
+  localization:
+    type: fixed
+    default_locale: "en_us"
+```
+
+</ConfigTour>
+
+</section>
+
+<section class="landing-section landing-start">
+
+<svg class="scenery not-content" viewBox="0 0 1200 230" aria-hidden="true">
+  <use href="#sprite-cloud0" transform="translate(760 60) scale(0.7)" />
+  <use href="#sprite-sea" transform="translate(500 165) scale(0.7)" opacity="0.6" />
+  <use href="#sprite-survival" transform="translate(180 126) scale(0.8)" />
+  <use href="#sprite-survival-player" transform="translate(146 152) scale(0.8)" />
+  <use href="#sprite-rock" transform="translate(1060 118) scale(0.85)" />
+  <use href="#sprite-sea" transform="translate(600 222) scale(0.9)" />
+</svg>
+
+<div>
+
+## Try it on your own computer
+
+One command starts Passage and a Minecraft server. Join `localhost` and watch the transfer happen. Afterwards, [move your network over](/setup/migration/) step by step.
+
+<LinkButton href="/setup/">Follow the guide</LinkButton>
+<LinkButton href="https://discord.gg/xZ4wbuuKZf" variant="secondary">Ask on Discord</LinkButton>
+
+</div>
+
+<Tabs>
+<TabItem label="Docker">
+
+```bash
+curl -s https://passage.scrayos.net/compose.yaml \
+  | docker compose -f - up
+```
+
+[The file](/compose.yaml) also accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA) for the test server.
+
+</TabItem>
+<TabItem label="Kubernetes">
+
+```bash
+helm install passage oci://ghcr.io/scrayosnet/helm/passage \
+  -f https://passage.scrayos.net/values.yaml
+```
+
+Only starts Passage. Put the address of your own server into [the values](/values.yaml).
+
+</TabItem>
+<TabItem label="Cargo">
+
+```bash
+cargo install --locked passage \
+  --git https://github.com/scrayosnet/passage
+```
+
+Needs Rust and [protoc](/setup/installation/), and only installs Passage.
+
+</TabItem>
+</Tabs>
+
+</section>

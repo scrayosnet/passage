@@ -3116,11 +3116,16 @@ name = "passage"
 version = "1.0.0"
 dependencies = [
  "config",
+ "futures",
+ "passage-core",
  "passage-router",
  "regex",
  "reqwest",
+ "rsa",
  "serde_json",
  "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

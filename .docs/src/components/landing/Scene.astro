@@ -1,0 +1,302 @@
+---
+import { noise } from './voxel';
+
+interface Props {
+	class: string;
+	viewBox: string;
+	hub: { x: number; y: number; scale: number };
+	islands: { id: string; x: number; y: number; scale: number; via: number[][] }[];
+	rocks: { x: number; y: number; scale: number }[];
+	clouds: number[][];
+	sky: { x: number; y: number; scale: number };
+	sea: { x: number; y: number; scale: number };
+}
+
+const { class: className, viewBox, hub, islands, rocks, clouds, sky, sea } = Astro.props;
+const [, , width, height] = viewBox.split(' ').map(Number);
+/** Half the size of the box around an island. */
+const BOX = 170;
+const percent = (value: number, total: number) => `${((value / total) * 100).toFixed(3)}%`;
+
+// Where the players stand and where the name tag hangs, relative to the island.
+const details: Record<string, { name: string; land: number[]; label: number[] }> = {
+	lobby: { name: 'lobby-1', land: [-58, 32], label: [0, 128] },
+	survival: { name: 'survival-2', land: [-42, 32], label: [40, 126] },
+	arena: { name: 'arena-7', land: [-8, 22], label: [0, 124] },
+};
+const servers = islands.map(({ via, ...island }, i) => {
+	const { name, land, label } = details[island.id];
+	const start = [hub.x, hub.y - 95 * hub.scale];
+	const end = [island.x + land[0] * island.scale, island.y + (land[1] - 16) * island.scale];
+	return {
+		...island,
+		name,
+		/** Width of the name tag in the monospace font. */
+		tag: 38 + name.length * 7,
+		land,
+		label,
+		delay: `${0.6 + i * 1.1}s`,
+		route: `M${start} C${[...via, end].join(' ')}`,
+	};
+});
+---
+
+<!-- One layer per moving part, so that a floating island does not repaint the rest of the scene. -->
+<div class:list={['scene', className]} style={`aspect-ratio: ${width} / ${height}`} role="img" aria-label="Players step through the Passage portal and arrive on one of three floating server islands">
+	<svg {viewBox}>
+		<g class="stars">
+			{Array.from({ length: 90 }, (_, i) => {
+				const x = noise(i, 1) * 1.6 - 0.3;
+				const y = noise(i, 2) * 0.72 - 0.12;
+				const size = 2 + Math.floor(noise(i, 3) * 3);
+				// Keep the area behind the headline calm.
+				if (Math.abs(x - 0.5) < 0.38) return;
+				return <rect x={Math.round(x * width)} y={Math.round(y * height)} width={size} height={size} opacity={(0.25 + noise(i, 4) * 0.6).toFixed(2)} />;
+			})}
+		</g>
+		<g transform={`translate(${sky.x} ${sky.y}) scale(${sky.scale})`}>
+			<rect class="halo" x="-62" y="-62" width="124" height="124" />
+			<rect class="halo" x="-46" y="-46" width="92" height="92" />
+			<rect class="orb" x="-30" y="-30" width="60" height="60" />
+		</g>
+		{clouds.map(([x, y, scale], i) => (
+			<g class="cloud">
+				<use href={`#sprite-cloud${i % 2}`} transform={`translate(${x} ${y}) scale(${scale})`} />
+			</g>
+		))}
+		<use class="far" href="#sprite-sea" transform={`translate(${sea.x + 180 * sea.scale} ${sea.y - 75 * sea.scale}) scale(${sea.scale * 0.7})`} />
+
+		<circle class="glow" cx={hub.x} cy={hub.y - 95 * hub.scale} r={250 * hub.scale} fill="url(#sprite-glow)" />
+		{rocks.map(({ x, y, scale }) => <use href="#sprite-rock" transform={`translate(${x} ${y}) scale(${scale})`} />)}
+	</svg>
+
+	{servers.map(({ id, name, tag, x, y, scale, land, label, delay }, i) => (
+		<svg
+			class="island"
+			viewBox={`${-BOX} ${-BOX} ${BOX * 2} ${BOX * 2}`}
+			style={{
+				left: percent(x - BOX * scale, width),
+				top: percent(y - BOX * scale, height),
+				width: percent(BOX * 2 * scale, width),
+				'--delay': delay,
+				'--drift': `${-i * 2.3}s`,
+			}}
+		>
+			<use href={`#sprite-${id}`} />
+			<g transform={`translate(${land})`}>
+				<use class="resident" href={`#sprite-${id}-player`} />
+			</g>
+			<g class="tag" transform={`translate(${label}) scale(${1 / scale})`}>
+				<rect x={-tag / 2} y="-13" width={tag} height="26" rx="8" />
+				<rect class="lamp" x={11 - tag / 2} y="-4" width="8" height="8" />
+				<text x={27 - tag / 2} y="4.5">{name}</text>
+			</g>
+		</svg>
+	))}
+
+	<svg {viewBox}>
+		<g transform={`translate(${hub.x} ${hub.y}) scale(${hub.scale})`}>
+			<use href="#sprite-hub" />
+			<use class="light" href="#sprite-hub-light" />
+			<use class="portal" href="#sprite-portal-shadow" />
+			<use class="proxy" href="#sprite-proxy-shadow" />
+			<g class="hub portal">
+				{[0, 1, 2, 3].map((i) => <use class="surface" style={`--phase: ${-i * 0.7}s`} href={`#sprite-surface${i}`} />)}
+				<use href="#sprite-ring" />
+			</g>
+			<g class="hub proxy">
+				<use href="#sprite-proxy" />
+				<use class="leds" href="#sprite-leds" />
+			</g>
+		</g>
+
+		{servers.map(({ id, route, delay }) => (
+			<g style={`--delay: ${delay}`}>
+				<path class="cable" d={route} />
+				<path class="traffic" d={route} />
+				<path class="jump" d={route} pathLength="100" />
+				<g transform={`translate(${hub.x} ${hub.y}) scale(${hub.scale}) translate(-60 40)`}>
+					<g class="visitor">
+						<use class="step" href={`#sprite-${id}-step0`} />
+						<use class="step" href={`#sprite-${id}-step1`} />
+					</g>
+				</g>
+			</g>
+		))}
+	</svg>
+
+	<svg {viewBox}>
+		<use href="#sprite-sea" transform={`translate(${sea.x} ${sea.y}) scale(${sea.scale})`} />
+		<rect x={-width} y={height * 0.86} width={width * 3} height={height * 0.14} fill="url(#sprite-fade)" />
+		<rect class="ground" x={-width} y={height - 1} width={width * 3} height={height} />
+	</svg>
+</div>
+
+<style>
+	svg {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		max-width: none;
+		height: auto;
+		overflow: visible;
+	}
+	.island {
+		inset: auto;
+		will-change: transform;
+	}
+	.stars {
+		fill: #ffffff;
+	}
+	:global([data-theme='light']) .stars {
+		display: none;
+	}
+	.ground {
+		fill: var(--sl-color-bg);
+	}
+	.halo {
+		fill: var(--orb);
+		opacity: 0.12;
+	}
+	.orb {
+		fill: var(--orb);
+	}
+	.cloud {
+		opacity: 0.75;
+	}
+	.far {
+		opacity: 0.6;
+	}
+	.tag rect {
+		fill: var(--sl-color-black);
+		stroke: var(--sl-color-gray-5);
+	}
+	.tag .lamp {
+		stroke: none;
+		fill: #58c98b;
+		transition: fill 0.3s;
+	}
+	.tag text {
+		font-family: var(--sl-font-system-mono);
+		font-size: 11.5px;
+		fill: var(--sl-color-gray-1);
+	}
+
+	.cable,
+	.traffic,
+	.jump {
+		fill: none;
+		stroke-linecap: round;
+	}
+	.cable {
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 2.5;
+	}
+	.traffic {
+		stroke: #ffd27a;
+		stroke-width: 5;
+		stroke-dasharray: 0.1 30;
+	}
+	.jump {
+		stroke: #ff8a4d;
+		stroke-width: 5;
+		stroke-dasharray: 22 200;
+		stroke-dashoffset: 23;
+		opacity: 0;
+	}
+	.visitor {
+		opacity: 0;
+	}
+	.hub,
+	.glow,
+	.light,
+	.resident,
+	.cable,
+	.traffic {
+		transition: opacity 0.35s, filter 0.35s, transform 0.35s;
+	}
+
+	:global([data-mode='proxy']) :is(.portal, .glow, .light),
+	:global([data-mode='passage']) :is(.proxy, .cable, .traffic) {
+		opacity: 0;
+	}
+
+	:global(.paused) * {
+		animation-play-state: paused !important;
+	}
+
+	/* Restarting Passage only darkens the portal, restarting the proxy takes everyone down. */
+	:global([data-state='restarting']) .hub {
+		filter: grayscale(1) brightness(0.55);
+	}
+	:global([data-state='restarting']) :is(.glow, .light, .surface, .leds) {
+		opacity: 0;
+		animation: none;
+	}
+	:global([data-mode='proxy'][data-state='restarting']) :is(.cable, .traffic) {
+		opacity: 0;
+	}
+	:global([data-mode='proxy'][data-state='restarting']) .resident {
+		opacity: 0;
+		transform: translateY(-24px);
+	}
+	:global([data-mode='proxy'][data-state='restarting']) .tag .lamp {
+		fill: #f0526a;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.island {
+			animation: float 7s var(--drift) ease-in-out infinite alternate;
+		}
+		.surface {
+			animation: shimmer 2.8s var(--phase) ease-in-out infinite;
+		}
+		.traffic {
+			animation: traffic 0.9s linear infinite;
+		}
+		/* Once after loading: walk into the portal, jump, land on the island. */
+		:global([data-intro]) .visitor {
+			animation: walk 1.2s var(--delay) linear;
+		}
+		:global([data-intro]) .step {
+			animation: step 0.4s var(--delay) step-end infinite;
+		}
+		:global([data-intro]) .step + .step {
+			animation-delay: calc(var(--delay) - 0.2s);
+		}
+		:global([data-intro]) .jump {
+			animation: jump 0.8s calc(var(--delay) + 1.05s) ease-in-out;
+		}
+		:global([data-intro]) .resident {
+			animation: land 0.45s calc(var(--delay) + 1.7s) cubic-bezier(0.3, 1.5, 0.6, 1) backwards;
+		}
+	}
+
+	@keyframes float {
+		from { transform: translateY(-5px); }
+		to { transform: translateY(5px); }
+	}
+	@keyframes shimmer {
+		50% { opacity: 0.72; }
+	}
+	@keyframes traffic {
+		to { stroke-dashoffset: -30.1; }
+	}
+	@keyframes walk {
+		0% { opacity: 0; transform: translate(-24px, 12px); }
+		20% { opacity: 1; }
+		85% { opacity: 1; }
+		100% { opacity: 0; transform: translate(70px, -35px); }
+	}
+	@keyframes step {
+		50% { visibility: hidden; }
+	}
+	@keyframes jump {
+		0% { opacity: 1; stroke-dashoffset: 23; }
+		90% { opacity: 1; }
+		100% { opacity: 0; stroke-dashoffset: -100; }
+	}
+	@keyframes land {
+		from { opacity: 0; transform: translateY(-30px); }
+	}
+</style>

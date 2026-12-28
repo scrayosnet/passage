@@ -17,6 +17,9 @@ frontmatter field to control the position of a page within its group.
 | `advanced/` | Cookies, localization, observability, tracing, scaling, gRPC adapters |
 | `reference/`| Full configuration and gRPC protocol reference                       |
 
+The landing page is `src/content/docs/index.mdx`. Its sections and the Starlight overrides (header links, hero, fonts) live
+in `src/components/`, the theme in `src/styles/`.
+
 Images belong in `src/assets/` (referenced relatively from Markdown), static files such as the favicon and
 `robots.txt` in `public/`. Site-wide settings — title, sidebar groups, social links, plugins — are configured in
 `astro.config.mjs`.
@@ -35,5 +38,5 @@ Run from this directory (`.docs/`):
 ## Contributing
 
 Documentation changes follow the same process as code changes — see [CONTRIBUTING.md](../CONTRIBUTING.md). When you
-document a configuration field, verify it against `src/config.rs` and the generated `config/schema.json`, so the
+document a configuration field, verify it against `passage-router/src/config.rs` and the generated `config/schema.json`, so the
 reference and the implementation stay in sync.

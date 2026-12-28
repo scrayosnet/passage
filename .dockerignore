@@ -1,6 +1,7 @@
 *
 !Cargo.toml
 !Cargo.lock
+!benches
 !build.rs
 !src
 !passage-adapters/

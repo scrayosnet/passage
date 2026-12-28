@@ -1,0 +1,94 @@
+---
+/** Steps of a route next to the configuration in the slot. Lines are 1-based and refer to that code block. */
+const steps = [
+	{ name: 'Status', lines: [5, 8], href: '/adapters/status/', text: 'What the server list shows. Fixed in the file, or fetched over HTTP or gRPC.' },
+	{ name: 'Authentication', lines: [9, 10], href: '/adapters/authentication/', text: 'Who gets in. Verified by Mojang by default, or by your own service.' },
+	{ name: 'Discovery', lines: [11, 13], href: '/adapters/target-discovery/', text: 'Which servers exist right now. From a list, DNS records, Agones or gRPC.' },
+	{ name: 'Actions', lines: [14, 24], href: '/adapters/discovery-actions/', text: 'Which of them the player gets. Filter, block, allow and fill, in any order.' },
+	{ name: 'Localization', lines: [25, 27], href: '/advanced/localization/', text: 'What players read when they are turned away, in their own language where possible.' },
+];
+---
+
+<div class="tour">
+	<ul class="not-content">
+		{steps.map(({ name, lines, href, text }) => (
+			<li data-from={lines[0]} data-to={lines[1]}>
+				<a {href}><strong>{name}</strong><span>{text}</span></a>
+			</li>
+		))}
+	</ul>
+	<div class="code"><slot /></div>
+</div>
+
+<script>
+	for (const tour of document.querySelectorAll('.tour')) {
+		const lines = tour.querySelectorAll('.ec-line');
+		const steps = tour.querySelectorAll('li');
+		const select = (step: HTMLElement) => {
+			for (const other of steps) other.classList.toggle('active', other === step);
+			lines.forEach((line, i) => {
+				line.classList.toggle('active', i + 1 >= Number(step.dataset.from) && i + 1 <= Number(step.dataset.to));
+			});
+		};
+		for (const step of steps) {
+			step.addEventListener('pointerenter', () => select(step));
+			step.addEventListener('focusin', () => select(step));
+		}
+		select(steps[0]);
+	}
+</script>
+
+<style>
+	.tour {
+		display: grid;
+		gap: 2rem;
+	}
+	.tour > * {
+		min-width: 0;
+		margin: 0 !important;
+	}
+	ul {
+		display: grid;
+		align-content: center;
+		gap: 0.25rem;
+		padding: 0;
+		list-style: none;
+	}
+	a {
+		display: grid;
+		gap: 0.25rem;
+		padding: 1rem 1.25rem;
+		border-radius: 1rem;
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+	}
+	.active a {
+		background: var(--landing-raised);
+	}
+	strong {
+		font-family: var(--font-display);
+		font-size: 1.25rem;
+		font-weight: 600;
+		line-height: 1.3;
+		color: var(--sl-color-white);
+	}
+	.active strong {
+		color: var(--sl-color-text-accent);
+	}
+	span {
+		line-height: 1.55;
+	}
+	.code :global(.ec-line.active) {
+		background: color-mix(in srgb, #ff7a3d 14%, transparent);
+		box-shadow: inset 3px 0 #ff7a3d;
+	}
+	@media (min-width: 60rem) {
+		.tour {
+			grid-template-columns: 2fr 3fr;
+			gap: 3rem;
+		}
+		.tour > ul {
+			margin-inline-start: -1.25rem !important;
+		}
+	}
+</style>

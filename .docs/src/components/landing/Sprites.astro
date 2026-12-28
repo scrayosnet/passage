@@ -1,0 +1,62 @@
+---
+/** All voxel art of the landing page, drawn once and referenced through `<use href="#sprite-…">`. */
+import * as scene from './scene';
+import { paint, type Shape } from './voxel';
+
+const hub = scene.hubIsland();
+const portal = scene.portal();
+const proxy = scene.proxy();
+
+const outfits: Record<string, scene.Outfit> = {
+	lobby: { hair: '#5b2c83', skin: '#e9b48c', shirt: '#2f9e9a', legs: '#39406b' },
+	survival: { hair: '#c9502a', skin: '#f0c7a0', shirt: '#d9a441', legs: '#4a5a3a' },
+	arena: { hair: '#1f2433', skin: '#8d5a3b', shirt: '#8b4fd0', legs: '#2f2a3d' },
+};
+
+const sprites: Record<string, Shape[]> = {
+	hub: hub.layers.base,
+	'hub-light': hub.glow,
+	'portal-shadow': hub.portalShadow,
+	'proxy-shadow': hub.proxyShadow,
+	...portal,
+	proxy: proxy.base,
+	leds: proxy.leds,
+	lobby: scene.lobby(),
+	survival: scene.survival(),
+	arena: scene.arena(),
+	rock: scene.rock(),
+	sea: scene.cloudSea(),
+	cloud0: scene.cloud(0),
+	cloud1: scene.cloud(1),
+	...Object.fromEntries(
+		Object.entries(outfits).flatMap(([id, outfit]) => [
+			[`${id}-player`, scene.player(outfit)],
+			[`${id}-step0`, scene.player(outfit, 1)],
+			[`${id}-step1`, scene.player(outfit, -1)],
+		]),
+	),
+};
+---
+
+<svg width="0" height="0" aria-hidden="true">
+	<defs>
+		<radialGradient id="sprite-glow">
+			<stop offset="0" stop-color="#ff5a7a" stop-opacity="0.6" />
+			<stop offset="0.4" stop-color="#ff7a3d" stop-opacity="0.22" />
+			<stop offset="1" stop-color="#ff7a3d" stop-opacity="0" />
+		</radialGradient>
+		<linearGradient id="sprite-fade" x2="0" y2="1">
+			<stop offset="0" stop-color="var(--sl-color-bg)" stop-opacity="0" />
+			<stop offset="1" stop-color="var(--sl-color-bg)" />
+		</linearGradient>
+		{Object.entries(sprites).map(([name, shapes]) => (
+			<g id={`sprite-${name}`} stroke-width="0.6" stroke-linejoin="round" set:html={paint(shapes)} />
+		))}
+	</defs>
+</svg>
+
+<style>
+	svg {
+		position: absolute;
+	}
+</style>

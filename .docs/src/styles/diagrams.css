@@ -1,0 +1,45 @@
+/* Mermaid takes its colors from these variables, so the diagrams follow the theme of the page. */
+pre.mermaid {
+    --mermaid-fontFamily: var(--font-body), sans-serif;
+    --mermaid-background: var(--landing-raised);
+    --mermaid-mainBkg: var(--sl-color-bg);
+    --mermaid-nodeBorder: var(--sl-color-gray-4);
+    --mermaid-nodeTextColor: var(--sl-color-white);
+    --mermaid-textColor: var(--sl-color-white);
+    --mermaid-strokeWidth: 1.25px;
+    --mermaid-lineColor: var(--sl-color-gray-3);
+    --mermaid-flowchartEdgeLabelBackground: var(--landing-raised);
+    --mermaid-flowchartEdgeLabelColor: var(--sl-color-white);
+    --mermaid-actorTextColor: var(--sl-color-white);
+    --mermaid-signalColor: var(--sl-color-gray-3);
+    --mermaid-noteBkgColor: color-mix(in srgb, var(--sl-color-accent) 18%, var(--sl-color-bg));
+    --mermaid-noteBorderColor: transparent;
+    --mermaid-noteTextColor: var(--sl-color-white);
+    border-radius: 0.875rem !important;
+    background: var(--landing-raised) !important;
+    padding: 1.5rem !important;
+}
+pre.mermaid:not([data-processed]) {
+    animation: none !important;
+    color: transparent;
+}
+.mermaid :is(.node rect, rect.actor) {
+    rx: 10px;
+}
+.mermaid rect.note {
+    rx: 6px;
+}
+.mermaid :is(.node text, text.actor) {
+    font-weight: 600;
+}
+.mermaid .edgeLabel rect {
+    stroke: none;
+}
+/* Passage itself stands out in every diagram. */
+.mermaid .node.passage rect {
+    fill: #ff7a3d;
+    stroke: none;
+}
+.mermaid .node.passage text {
+    fill: #240c02;
+}

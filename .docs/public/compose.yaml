@@ -1,0 +1,36 @@
+# Passage and a Minecraft server to try it with: https://passage.scrayos.net/setup/
+#
+#   curl -s https://passage.scrayos.net/compose.yaml | docker compose -f - up
+#
+# Then join "localhost" with the newest version of Minecraft.
+name: passage
+
+services:
+  passage:
+    image: ghcr.io/scrayosnet/passage:latest
+    platform: linux/amd64 # There is no image for ARM yet
+    ports: ["25565:25565"]
+    configs:
+    - source: passage
+      target: /config/config.yaml
+  lobby:
+    image: itzg/minecraft-server
+    ports: ["25566:25565"]
+    environment:
+      EULA: "TRUE"              # You accept https://aka.ms/MinecraftEULA
+      ACCEPTS_TRANSFERS: "TRUE" # Lets players in who arrive by transfer
+
+configs:
+  passage:
+    content: |
+      routes:
+      - hostname: ".*"
+        status:
+          type: fixed
+          name: "1.20.5+"
+          description: '{"text":"Hello from Passage","color":"gold"}'
+        discovery:
+          type: fixed_discovery
+          targets:
+          - identifier: "lobby-1"
+            address: "127.0.0.1:25566"

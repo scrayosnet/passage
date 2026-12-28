@@ -1,0 +1,44 @@
+---
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+
+const links = [
+	{ label: 'Get started', href: '/setup/' },
+	{ label: 'Adapters', href: '/adapters/' },
+	{ label: 'Comparison', href: '/overview/comparison/' },
+	{ label: 'Configuration', href: '/reference/configuration/' },
+];
+const current = Astro.url.pathname.replace(/\/?$/, '/');
+---
+
+<nav aria-label="Shortcuts">
+	{links.map(({ label, href }) => (
+		<a {href} aria-current={current === href ? 'page' : undefined}>{label}</a>
+	))}
+</nav>
+<Default />
+
+<style>
+	nav {
+		display: none;
+		gap: 1.5rem;
+		margin-inline-end: 0.5rem;
+		font-size: var(--sl-text-sm);
+		font-weight: 500;
+	}
+	a {
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+	}
+	a:hover {
+		color: var(--sl-color-white);
+	}
+	a[aria-current] {
+		color: var(--sl-color-text-accent);
+	}
+	/* Below this the links would squeeze the search box. */
+	@media (min-width: 72rem) {
+		nav {
+			display: flex;
+		}
+	}
+</style>

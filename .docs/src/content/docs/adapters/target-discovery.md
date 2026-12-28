@@ -1,185 +1,182 @@
 ---
-title: Target Discovery Adapter
-description: Configure how Passage discovers available backend servers.
+title: Target Discovery
+description: 'Tell Passage which Minecraft servers there are: from a fixed list, DNS records, Agones game servers or your own gRPC service.'
 sidebar:
-    order: 4
+    order: 3
 ---
 
-The discovery adapter produces the initial list of backend servers (targets) for a route. After discovery, the optional [actions pipeline](/adapters/discovery-actions/) can filter, reorder, or transform the target list before the first target is selected.
+Discovery answers which servers a player could be sent to. The result is a list of targets. [Actions](/adapters/discovery-actions/) can then filter and sort it, and the player goes to the first target that remains.
 
-Discovery is configured in `routes[].discovery`:
+## What a target looks like
 
-```yaml
-routes:
-- hostname: "mc.example.net"
-  discovery:
-    type: dns_discovery          # The discovery adapter type
-    domain: "servers.example.net" # Adapter-specific fields
-    record_type: srv
-    actions:                      # Optional actions pipeline
-    - type: meta_filter
-      rules:
-      - key: "status"
-        op: equals
-        value: "online"
-```
+| Field | Description |
+|-------|-------------|
+| `identifier` | A unique name, used in logs, traces and the authentication cookie |
+| `address` | IP address and port that the player's client connects to |
+| `priority` | Lower comes first when `player_fill_strategy` sorts the list |
+| `meta` | Any number of text values, such as `region: "eu"`, that actions can use |
 
-The `type` field selects the discovery adapter. All remaining fields at the same level configure that adapter. The `actions` array is separate and always optional.
+:::caution[Players connect to this address themselves]
+Passage never talks to your servers. It hands the address to the player's client, which then connects directly. The address therefore has to be reachable from the player's computer. An internal address such as `10.0.0.5` or a Kubernetes service name does not work on a public network, and neither do hostnames, because the field only accepts an IP address and a port.
+:::
 
----
+Your servers also have to allow players that arrive by transfer. See [Prepare your backend servers](/setup/backend-servers/).
 
-## Fixed Discovery (Default)
+If the list is empty in the end, or discovery fails, the player reads [`disconnect_no_target`](/advanced/localization/#disconnect_no_target).
 
-Returns a static list of targets defined in the configuration. Best for simple setups or development.
+## Fixed (default)
+
+A list written down in the configuration.
 
 ```yaml
 discovery:
   type: fixed_discovery
   targets:
-  - identifier: "hub-1"
-    address: "10.0.1.10:25565"
+  - identifier: "lobby-1"
+    address: "203.0.113.10:25565"
     meta:
-      type: "hub"
-      players: "45"
-  - identifier: "hub-2"
-    address: "10.0.1.11:25565"
+      type: "lobby"
+      region: "eu"
+  - identifier: "lobby-2"
+    address: "203.0.113.11:25565"
     meta:
-      type: "hub"
-      players: "38"
-  - identifier: "survival-1"
-    address: "10.0.2.10:25565"
-    meta:
-      type: "survival"
-      players: "12"
+      type: "lobby"
+      region: "us"
 ```
-
-### Target Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `identifier` | string | `""` | Unique name for the target (used in logging) |
-| `address` | string | `""` | Network address in `host:port` format |
-| `priority` | integer | `0` | Priority for ordering (lower = higher priority) |
-| `meta` | map of strings | `{}` | Arbitrary key-value metadata |
+| `targets` | array | `[]` | The targets, in order of preference |
+| `targets[].identifier` | string | *required* | Unique name |
+| `targets[].address` | string | *required* | IP address and port. IPv6 goes in brackets: `"[2001:db8::1]:25565"` |
+| `targets[].priority` | integer | `0` | Lower comes first |
+| `targets[].meta` | map | `{}` | Text values. Put numbers in quotes |
 
-### Metadata
+The list never changes while Passage runs. Without actions, everyone goes to the first target, even if it is offline.
 
-Metadata is a flat map of string key-value pairs attached to each target. It is used by [discovery actions](/adapters/discovery-actions/) like `meta_filter` and `player_fill_strategy` to make routing decisions. Common metadata fields:
+## DNS
 
-| Key | Example | Used By |
-|-----|---------|---------|
-| `type` | `"hub"`, `"survival"` | `meta_filter` |
-| `status` | `"online"`, `"maintenance"` | `meta_filter` |
-| `players` | `"45"` | `player_fill_strategy` |
-| `region` | `"eu-west"` | `meta_filter` |
+Looks up a domain regularly and turns the records into targets.
 
-:::note
-With `fixed_discovery`, metadata values are static. For dynamic metadata that reflects real-time server state (player counts, status), use `dns_discovery`, `agones_discovery`, or `grpc_discovery`.
+:::danger[Does not work up to 2.0.0-rc8]
+In these versions, the adapter starts without any name servers. Every lookup fails with `failed to query DNS` in the log, and players read `disconnect_no_target`. Use a newer version or another adapter.
 :::
 
----
-
-## DNS Discovery
-
-Discovers targets by querying DNS records. Supports both **SRV** and **A/AAAA** record types. The DNS records are periodically re-queried to keep the target list up to date.
-
-### SRV Records
-
-SRV records include both host and port information, making them the recommended choice:
-
 ```yaml
+# SRV records contain the address and the port
 discovery:
   type: dns_discovery
-  domain: "_minecraft._tcp.example.net"
   record_type: srv
+  domain: "_minecraft._tcp.lobbies.example.net"
   refresh_interval: 30
 ```
 
-Each SRV record becomes a target with the resolved host and port.
+```yaml
+# A and AAAA records contain only the address
+discovery:
+  type: dns_discovery
+  record_type: a
+  domain: "lobbies.example.net"
+  port: 25565
+```
 
-### A/AAAA Records
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `record_type` | string | *required* | `srv`, or `a` for A and AAAA records |
+| `domain` | string | *required* | The name to look up |
+| `port` | integer | `25565` | Port of the servers, only with `record_type: a` |
+| `refresh_interval` | integer | `30` | Seconds between two lookups. Has to be greater than 0 |
 
-For A or AAAA records, you must specify a port since these record types only contain IP addresses:
+Passage asks the name servers of the machine or container it runs on, so internal names work as well. An entry for the name in its hosts file wins over DNS.
+
+A name without a dot at the end is also looked up in the search domains of the machine, such as `svc.cluster.local` in Kubernetes. If a name server does not answer or reports an error, Passage does not try the remaining names, because they may belong to somebody else. A name that does not exist is no such error. End the name with a dot to skip the search domains:
 
 ```yaml
 discovery:
   type: dns_discovery
-  domain: "mc.example.net"
   record_type: a
-  port: 25565
-  refresh_interval: 30
+  domain: "lobbies.example.net."
 ```
 
-### Fields
+Every IP address becomes a target of its own. The targets are named after the hostname and port, so with `a` they all have the same identifier. IPv4 addresses come first. If a name has no records anymore, its targets are gone with the next lookup. If the lookup fails, Passage keeps the last list and logs a warning.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `domain` | string | `""` | The DNS domain to query |
-| `record_type` | string | `"srv"` | Record type: `srv` or `a` |
-| `port` | integer | `25565` | Port to use with A/AAAA records (ignored for SRV) |
-| `refresh_interval` | integer | `30` | How often to re-query DNS, in seconds |
+| Metadata | Description |
+|----------|-------------|
+| `domain` | The name that was looked up |
+| `priority`, `weight` | Values of the SRV record, only with `record_type: srv` |
 
-### Attached Metadata
+Passage does not sort by SRV priority. If you use priorities, pick the preferred ones with a [`meta_filter`](/adapters/discovery-actions/#meta-filter):
 
-Discovered targets carry metadata derived from the DNS records, which you can use in a
-[`meta_filter`](/adapters/discovery-actions/#meta-filter):
+```yaml
+discovery:
+  type: dns_discovery
+  record_type: srv
+  domain: "_minecraft._tcp.lobbies.example.net"
+  actions:
+  - type: meta_filter
+    rules:
+    - key: "priority"
+      op: equals
+      value: "0"
+```
 
-| Key | Record types | Description |
-|-----|--------------|-------------|
-| `domain` | SRV, A/AAAA | The domain that was queried |
-| `priority` | SRV | The SRV record's priority field |
-| `weight` | SRV | The SRV record's weight field |
+DNS knows nothing about player counts or whether a server is online. Use gRPC discovery if you need that.
 
-Note that DNS records carry no player counts, so `player_fill_strategy` cannot be used with DNS discovery
-unless a later action (for example a [gRPC action](/adapters/discovery-actions/#grpc-action)) injects the
-counts into the target metadata.
+## Agones
 
-:::tip[When to Use DNS Discovery]
-DNS discovery works well when your backend servers are registered in DNS (e.g., via Kubernetes Services, Consul, or manual DNS entries). SRV records are preferred because they carry port information and priority.
-:::
-
----
-
-## Agones Discovery
-
-Discovers targets through [Agones](https://agones.dev/) GameServer allocations in a Kubernetes cluster. This is the recommended discovery method for Kubernetes deployments using Agones for game server orchestration.
+Allocates a game server from [Agones](https://agones.dev/) for every login. This requires Passage to run in the cluster with the [necessary permissions](/setup/kubernetes/#agones).
 
 ```yaml
 discovery:
   type: agones_discovery
   namespace: "minecraft"
   selectors:
-  - matchLabels:
-      game: "minecraft"
+  # Prefer a lobby that is already in use and still has room
+  - gameServerState: Allocated
+    matchLabels:
+      type: "lobby"
+    counters:
+      players:
+        minAvailable: 1
+  # Otherwise take a fresh one
+  - gameServerState: Ready
+    matchLabels:
       type: "lobby"
   scheduling: "Packed"
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `namespace` | string | `null` | Kubernetes namespace to allocate in |
-| `selectors` | array | `[]` | Label selectors for GameServer matching |
-| `priorities` | array | `[]` | Priority rules for allocation ordering |
-| `scheduling` | string | `null` | Scheduling strategy (`"Packed"` or `"Distributed"`) |
-| `metadata` | object | `null` | Metadata to apply to the allocation |
-| `backoff` | object | *(see below)* | Exponential backoff configuration |
+| `namespace` | string | *none* | Namespace of the game servers. Always set it |
+| `selectors` | array | `[]` | [Agones selectors](https://agones.dev/site/docs/reference/gameserverallocation/), tried in order |
+| `priorities` | array | `[]` | Agones priorities, which sort the matching servers |
+| `scheduling` | string | *none* | `Packed` fills nodes one after another, `Distributed` spreads the load |
+| `metadata` | object | *none* | Labels and annotations to put on the allocated server |
+| `backoff` | object | *see below* | What to do if no server is available |
 
-### Template Variables
+A selector with nothing but `matchLabels` only finds servers in the state `Ready`, and allocating one ends that state. Every player would get a server of their own. The first selector above avoids this, but it needs the `CountsAndLists` feature of Agones and servers that keep the `players` counter up to date through the SDK.
 
-Selector and metadata fields support template variables that are replaced at allocation time:
+The allocated server is the only target in the list:
 
-| Variable | Description |
-|----------|-------------|
-| `{{ .Client.ProtocolVersion }}` | Client's Minecraft protocol version |
+- Put your conditions into `selectors`. If an action removes the target later, the server stays allocated without a player.
+- `player_fill_strategy` has no effect here. Sort with `priorities` instead.
+- If a server has several ports, Passage uses the first one.
+- If Agones reports the server with a hostname, Passage uses the external IP address that Agones lists next to it. Without one, it looks the hostname up. IPv4 is preferred in both cases. Up to 2.0.0-rc8, Passage cannot use [hostnames](/setup/kubernetes/#agones).
+- The labels, annotations and counters of the server become its metadata, and so do its lists, separated by commas. Up to 2.0.0-rc8, labels and annotations are missing.
+- The server needs a port. Passage cannot use one without, although it has been allocated by then.
+
+### Template variables
+
+Texts in `selectors`, `priorities` and `metadata` can contain details about the login:
+
+| Variable | Value |
+|----------|-------|
+| `{{ .Client.ProtocolVersion }}` | Protocol version of the client |
 | `{{ .Client.ServerAddress }}` | Hostname the client connected to |
-| `{{ .Client.ServerAddressQuery }}` | Query a 26.4 client appends to the hostname (`_o=...&_id=...`), empty if none |
+| `{{ .Client.ServerAddressQuery }}` | Query that clients from 26.4 on may add to the hostname, otherwise empty |
 | `{{ .Client.ServerPort }}` | Port the client connected to |
-| `{{ .Client.Address }}` | Client's IP address |
-| `{{ .Request.TraceId }}` | OpenTelemetry trace ID for the request |
-
-### Example with Templates
+| `{{ .Client.Address }}` | IP address and port of the client |
+| `{{ .Request.TraceId }}` | ID of the [trace](/advanced/tracing/). Only zeros while tracing is off |
 
 ```yaml
 discovery:
@@ -189,39 +186,30 @@ discovery:
   - matchLabels:
       game: "minecraft"
   metadata:
-    labels:
-      lastClient: "{{ .Client.Address }}"
-  scheduling: "Packed"
-  backoff:
-    initial_secs: 2
-    max_secs: 60
-    max_attempts: 10
-    factor: 2.0
-    jitter: 0.1
+    annotations:
+      example.net/last-client: "{{ .Client.Address }}"
+      example.net/trace-id: "{{ .Request.TraceId }}"
 ```
 
-### Backoff Fields
+A variable has to be the entire value, spaces included. `"client-{{ .Client.Address }}"` stays as it is. Addresses contain a colon, which Kubernetes does not allow in labels, so use an annotation for them.
 
-Retries of failed allocation requests are governed by an exponential backoff. Each attempt waits
-`initial_secs × factor^attempt` seconds, capped at `max_secs`, plus a random jitter.
+### Backoff
+
+If no server is available, Passage keeps the player waiting and tries again with growing pauses. By default these are 4, 8, 16 and 32 seconds, and then 60 seconds each.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `initial_secs` | integer | `2` | Wait time in seconds before the first retry |
-| `max_secs` | integer | `60` | Maximum wait time in seconds between retries |
-| `max_attempts` | integer | `10` | Maximum number of attempts before giving up |
-| `factor` | float | `2.0` | Multiplicative factor applied after each attempt |
-| `jitter` | float | `0.1` | Upper bound of the random jitter added to each wait, in seconds |
+| `initial_secs` | integer | `2` | Base of the pause: after attempt *n*, Passage waits `initial_secs × factor`ⁿ seconds |
+| `factor` | float | `2.0` | Growth from one attempt to the next |
+| `max_secs` | integer | `60` | Longest pause in seconds |
+| `max_attempts` | integer | `10` | Number of attempts |
+| `jitter` | float | `0.1` | Up to this many seconds are added at random. Up to 2.0.0-rc8, `0` crashes Passage |
 
-:::note[RBAC Requirements]
-The Agones discovery adapter requires Kubernetes RBAC permissions to create `GameServerAllocation` resources. See the [Kubernetes Guide](/setup/kubernetes/) for the required ClusterRole configuration.
-:::
+The global [`timeout`](/reference/configuration/#timeout) of 120 seconds ends the wait earlier than ten attempts would. Raise it if your servers take long to start. Passage also tries again if the Kubernetes API is overloaded or cannot reach Agones. Any other error, such as a missing permission, ends the login at once.
 
----
+## gRPC
 
-## gRPC Discovery
-
-Delegates target discovery to an external gRPC service. This gives you full control over how targets are discovered and what metadata is attached to them.
+Asks your own service. This is the place for anything the other adapters do not know, such as live player counts.
 
 ```yaml
 discovery:
@@ -229,41 +217,8 @@ discovery:
   address: "http://discovery-service:50051"
 ```
 
-### Fields
-
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `address` | string | `""` | The gRPC service endpoint URL |
+| `address` | string | *required* | URL of the service, including `http://` |
 
-### gRPC Service Definition
-
-The service must implement the `Discovery` service from `discovery.proto`:
-
-```protobuf
-service Discovery {
-    rpc GetTargets(TargetRequest) returns (TargetsResponse);
-}
-```
-
-The `TargetRequest` includes:
-- `client` (`ClientInfo`): Client address, server address, protocol version
-
-:::note
-Discovery is deliberately player-independent, so `TargetRequest` carries no player information. If your routing depends on the player's identity, implement a [gRPC discovery action](/adapters/discovery-actions/#grpc-action) instead -- its `ApplyRequest` includes `PlayerInfo`.
-:::
-
-The `TargetsResponse` returns a list of `Target` messages, each with an identifier, address, priority, and metadata.
-
-See the [gRPC Protocol Reference](/reference/grpc-protocol/) for full message definitions and the [Custom gRPC Adapters](/advanced/grpc-adapters/) guide for implementation examples.
-
----
-
-## What Happens After Discovery
-
-After the discovery adapter produces a target list:
-
-1. The [actions pipeline](/adapters/discovery-actions/) processes the list (if configured)
-2. The **first target** in the resulting list is selected
-3. The player is transferred to that target
-
-If no targets remain after processing, the player is disconnected with the `disconnect_no_target` message.
+The service implements [`Discovery`](/reference/grpc-protocol/#discovery-service-discoveryproto). It is asked on every login and does not learn who the player is. If the choice depends on the player, use a [gRPC action](/adapters/discovery-actions/#grpc-action).

@@ -1,362 +1,195 @@
 ---
-title: Kubernetes Deployment
-description: Deploy Passage on Kubernetes with high availability and auto-scaling.
+title: Kubernetes
+description: Run Passage on Kubernetes with several instances, a stored secret and Minecraft servers that Agones starts for you.
 sidebar:
-    order: 4
+    order: 7
+head:
+  - tag: title
+    content: Run a Minecraft Network on Kubernetes with Agones | Passage
 ---
 
-This guide covers deploying Passage on Kubernetes, from basic setups to production-grade configurations with Agones integration.
+This guide installs Passage with its Helm chart. You need `kubectl` and Helm 3.8 or newer.
 
-## Prerequisites
+## Install the chart
 
-- Kubernetes cluster (1.25+)
-- `kubectl` configured
-- (Optional) Helm 3.x for chart-based deployment
-- (Optional) Agones installed for game server discovery
+Everything under `config` becomes the [configuration file](/reference/configuration/) of Passage:
 
-## Quick Start with Helm (Recommended)
+```yaml
+# values.yaml
+image:
+  tag: "2.0.0-rc8"
 
-The official Helm chart is the easiest way to deploy Passage:
+service:
+  type: LoadBalancer
 
-```sh
-helm install passage oci://ghcr.io/scrayosnet/helm/passage \
-  --version 1.0.0 \
-  --namespace passage --create-namespace
+config:
+  routes:
+  - hostname: ".*"
+    status:
+      type: fixed
+      name: "1.20.5+"
+      description: '{"text":"Example Network","color":"gold"}'
+    discovery:
+      type: fixed_discovery
+      targets:
+      - identifier: "lobby-1"
+        address: "203.0.113.10:25565"
 ```
 
-To expose Passage via a cloud load balancer:
-
-```sh
-helm install passage oci://ghcr.io/scrayosnet/helm/passage \
+```bash
+helm upgrade --install passage oci://ghcr.io/scrayosnet/helm/passage \
   --version 1.0.0 \
   --namespace passage --create-namespace \
-  --set service.type=LoadBalancer
+  --values values.yaml
 ```
 
-### Helm with Custom Configuration
+```bash
+kubectl get service passage --namespace passage
+```
 
-Create a `values.yaml` to configure Passage and enable Agones:
+The last command shows the external address. Connect to it in Minecraft, and later point your domain to it.
+
+:::caution[Set the image tag]
+Chart 1.0.0 looks for the image `1.0.0` by default, which does not exist. Without `image.tag`, the pods stay in `ImagePullBackOff`. Pick the newest [release](https://github.com/scrayosnet/passage/releases).
+:::
+
+:::caution[Service names do not work as targets]
+Passage tells the player's client where to connect, so a target needs an IP address and a port that is reachable from outside of the cluster. `lobby.minecraft:25565` is neither. Give each server its own `LoadBalancer` service or a host port, or let [Agones](#agones) take care of it.
+:::
+
+After changing only `config`, restart the pods yourself. They do not notice it:
+
+```bash
+kubectl rollout restart deployment/passage --namespace passage
+```
+
+## Store the secret
+
+To use [authentication cookies](/advanced/cookies/), all instances and all servers that check the cookie need the same secret:
+
+```bash
+kubectl create secret generic passage-auth-secret \
+  --namespace passage \
+  --from-literal=auth_secret="$(openssl rand -base64 32)"
+```
+
+```yaml
+# values.yaml
+env:
+  AUTH_SECRET_FILE: /etc/passage/auth_secret
+
+volumes:
+- name: auth-secret
+  secret:
+    secretName: passage-auth-secret
+
+volumeMounts:
+- name: auth-secret
+  mountPath: /etc/passage
+  readOnly: true
+```
+
+## Run several instances
+
+```yaml
+# values.yaml
+replicaCount: 3
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 256Mi
+
+topologySpreadConstraints:
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels:
+      app.kubernetes.io/name: passage
+```
+
+This spreads three instances over different nodes. The limits of the chart are very low, with 100m CPU and 50Mi of memory, so raise both for a public network. Helm merges your values with the defaults, so a limit that you leave out stays as it is. The [scaling guide](/advanced/scaling/) covers autoscaling and updates.
+
+## Preserve player addresses
+
+The rate limiter and the authentication cookie need the real address of a player. By default, Kubernetes may replace it with that of a node. All players would then share a single rate limit. There are two ways to avoid this.
+
+**Keep the source address.** This works with most load balancers that only pass on packets. The chart has no option for it, so set it afterwards:
+
+```bash
+kubectl patch service passage --namespace passage \
+  --patch '{"spec":{"externalTrafficPolicy":"Local"}}'
+```
+
+**Use PROXY protocol**, if your load balancer opens its own connection to Passage. How to turn it on depends on the provider. With the [AWS Load Balancer Controller](https://kubernetes-sigs.github.io/aws-load-balancer-controller/), for example:
 
 ```yaml
 # values.yaml
 service:
   type: LoadBalancer
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-proxy-protocol: "*"
 
 config:
-  # Passage application configuration goes here
-  # See Reference > Configuration for all options
+  proxy_protocol:
+    allow_v2: true
+```
 
+:::caution
+Never turn on `proxy_protocol` if the load balancer does not send the header. Passage closes every connection without one. That includes `kubectl port-forward`.
+:::
+
+## Agones
+
+With [Agones](https://agones.dev/), Passage allocates a running game server for every login. Agones also makes the servers reachable from outside, so you do not need a service for each of them.
+
+Allow Passage to allocate servers in their namespace, and use [`agones_discovery`](/adapters/target-discovery/#agones):
+
+```yaml
+# values.yaml
 rbac:
   agones:
     enabled: true
     gameserverNamespace: minecraft
+
+config:
+  routes:
+  - hostname: ".*"
+    discovery:
+      type: agones_discovery
+      namespace: "minecraft"
+      selectors:
+      - gameServerState: Allocated
+        matchLabels:
+          type: "lobby"
+        counters:
+          players:
+            minAvailable: 1
+      - gameServerState: Ready
+        matchLabels:
+          type: "lobby"
 ```
 
-```sh
-helm install passage oci://ghcr.io/scrayosnet/helm/passage \
-  --version 1.0.0 \
-  --namespace passage --create-namespace \
-  -f values.yaml
-```
-
-All available options are documented in [`helm/values.yaml`](https://github.com/scrayosnet/passage/blob/main/helm/values.yaml).
-
-## Manual Deployment
-
-### ConfigMap
+The matching fleet looks like this:
 
 ```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: passage-config
-  namespace: passage
-data:
-  config.yaml: |
-    address: "0.0.0.0:25565"
-    timeout: 120
-
-    rate_limiter:
-      duration: 60
-      limit: 60
-
-    routes:
-    - hostname: "mc.example.net"
-      status:
-        type: fixed
-        name: "My Kubernetes Network"
-        description: "\"Powered by Passage\""
-      discovery:
-        type: fixed_discovery
-        targets:
-        - identifier: "hub-1"
-          address: "hub-service.minecraft:25565"
-```
-
-### Deployment
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: passage
-  namespace: passage
-spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: passage
-  template:
-    metadata:
-      labels:
-        app: passage
-    spec:
-      containers:
-      - name: passage
-        image: ghcr.io/scrayosnet/passage:latest
-        ports:
-        - containerPort: 25565
-          protocol: TCP
-        resources:
-          requests:
-            memory: "64Mi"
-            cpu: "100m"
-          limits:
-            memory: "256Mi"
-            cpu: "500m"
-        volumeMounts:
-        - name: config
-          mountPath: /config
-          readOnly: true
-        env:
-        - name: RUST_LOG
-          value: "info"
-      volumes:
-      - name: config
-        configMap:
-          name: passage-config
-```
-
-### Service
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: passage
-  namespace: passage
-spec:
-  type: LoadBalancer
-  externalTrafficPolicy: Local  # Preserve client IP
-  ports:
-  - port: 25565
-    targetPort: 25565
-    protocol: TCP
-    name: minecraft
-  selector:
-    app: passage
-```
-
-Deploy:
-```bash
-kubectl apply -f passage-deployment.yaml
-kubectl get svc passage -n passage  # Get external IP
-```
-
-## Production Configuration
-
-### High Availability
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: passage
-  namespace: passage
-spec:
-  replicas: 3
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0  # Zero-downtime updates
-  selector:
-    matchLabels:
-      app: passage
-  template:
-    metadata:
-      labels:
-        app: passage
-    spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchExpressions:
-                - key: app
-                  operator: In
-                  values: [passage]
-              topologyKey: kubernetes.io/hostname
-      containers:
-      - name: passage
-        image: ghcr.io/scrayosnet/passage:1.0.0  # pin an explicit version in production
-        ports:
-        - containerPort: 25565
-          protocol: TCP
-        resources:
-          requests:
-            memory: "128Mi"
-            cpu: "200m"
-          limits:
-            memory: "512Mi"
-            cpu: "1000m"
-        livenessProbe:
-          tcpSocket:
-            port: 25565
-          initialDelaySeconds: 10
-          periodSeconds: 30
-        readinessProbe:
-          tcpSocket:
-            port: 25565
-          initialDelaySeconds: 5
-          periodSeconds: 10
-        volumeMounts:
-        - name: config
-          mountPath: /config
-          readOnly: true
-        - name: auth-secret
-          mountPath: /run/secrets
-          readOnly: true
-        env:
-        - name: RUST_LOG
-          value: "info"
-        - name: AUTH_SECRET_FILE
-          value: "/run/secrets/auth-secret"
-      volumes:
-      - name: config
-        configMap:
-          name: passage-config
-      - name: auth-secret
-        secret:
-          secretName: passage-auth-secret
-```
-
-### Authentication Secret
-
-```bash
-openssl rand -base64 32 > auth_secret
-kubectl create secret generic passage-auth-secret \
-  --from-file=auth-secret=auth_secret \
-  -n passage
-rm auth_secret
-```
-
-### Resource Guidelines
-
-| Scenario | CPU Request | CPU Limit | Memory Request | Memory Limit |
-|----------|-------------|-----------|----------------|--------------|
-| Small (<100 players/min) | 100m | 500m | 64Mi | 256Mi |
-| Medium (<500 players/min) | 200m | 1000m | 128Mi | 512Mi |
-| Large (<2000 players/min) | 500m | 2000m | 256Mi | 1Gi |
-
-## Agones Integration
-
-### RBAC Permissions
-
-When using the Helm chart, set `rbac.agones.enabled: true` -- the chart creates the necessary ClusterRole and RoleBinding automatically.
-
-For manual setup:
-
-```yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: passage
-  namespace: passage
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: passage
-rules:
-- apiGroups: [""]
-  resources: ["events"]
-  verbs: ["create", "patch"]
-- apiGroups: ["agones.dev"]
-  resources: ["gameservers"]
-  verbs: ["list", "watch", "patch"]
-- apiGroups: ["allocation.agones.dev"]
-  resources: ["gameserverallocations"]
-  verbs: ["create"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: passage
-  namespace: minecraft  # Namespace where GameServers are
-subjects:
-- kind: ServiceAccount
-  name: passage
-  namespace: passage
-roleRef:
-  kind: ClusterRole
-  name: passage
-  apiGroup: rbac.authorization.k8s.io
-```
-
-### Passage Configuration for Agones
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: passage-config
-  namespace: passage
-data:
-  config.yaml: |
-    address: "0.0.0.0:25565"
-    timeout: 120
-
-    rate_limiter:
-      duration: 60
-      limit: 100
-
-    routes:
-    - hostname: "mc.example.net"
-      status:
-        type: http
-        address: "http://status-service.minecraft/status"
-        cache_duration: 30
-      discovery:
-        type: agones_discovery
-        namespace: "minecraft"
-        selectors:
-        - matchLabels:
-            game: "minecraft"
-            type: "lobby"
-        scheduling: "Packed"
-        actions:
-        - type: player_fill_strategy
-          field: "players"
-          max_players: 50
-```
-
-### Example GameServer Fleet
-
-```yaml
-apiVersion: "agones.dev/v1"
+apiVersion: agones.dev/v1
 kind: Fleet
 metadata:
-  name: minecraft-lobbies
+  name: lobby
   namespace: minecraft
 spec:
-  replicas: 5
+  replicas: 3
   template:
     metadata:
       labels:
-        game: minecraft
         type: lobby
     spec:
       ports:
@@ -371,121 +204,125 @@ spec:
         spec:
           containers:
           - name: minecraft
-            image: itzg/minecraft-server:latest
-            env:
-            - name: EULA
-              value: "TRUE"
-            - name: TYPE
-              value: "PAPER"
+            image: registry.example.net/lobby:1.0.0
 ```
 
-## PROXY Protocol
+Your server image has to work with the [Agones SDK](https://agones.dev/site/docs/guides/client-sdks/). An ordinary Minecraft image does not:
 
-If your load balancer sends PROXY protocol headers:
+- It reports that it is ready and healthy. Otherwise Agones never offers it.
+- It updates the `players` counter when someone joins or leaves. This needs the `CountsAndLists` feature, which current versions of Agones turn on by default.
+- It [accepts transfers](/setup/backend-servers/#settings).
+
+The nodes need public IP addresses, and the port range of Agones has to be open in your firewall.
+
+:::caution[Check the address if Agones reports a name]
+If a node has an external DNS name, as is common on AWS, Agones reports that name instead of the IP address. Passage then uses the external IP address of the node, which Agones lists as well. If there is none, Passage looks the name up. Inside of AWS, this leads to the internal address of the node, which players cannot reach. Up to 2.0.0-rc8, Passage cannot use names at all and turns the player away, although a server has been allocated. Check the column `ADDRESS` of `kubectl get gameservers`.
+:::
+
+## Without Helm
+
+If you prefer plain manifests, this is the smallest setup. The image runs without a shell and as an unprivileged user.
 
 ```yaml
-# In the Passage config
-proxy_protocol:
-  allow_v1: true
-  allow_v2: true
-```
-
-AWS NLB example:
-```yaml
+# passage.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: passage
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: passage-config
+  namespace: passage
+data:
+  config.yaml: |
+    routes:
+    - hostname: ".*"
+      discovery:
+        type: fixed_discovery
+        targets:
+        - identifier: "lobby-1"
+          address: "203.0.113.10:25565"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: passage
+  namespace: passage
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: passage
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: passage
+    spec:
+      containers:
+      - name: passage
+        image: ghcr.io/scrayosnet/passage:2.0.0-rc8
+        ports:
+        - name: minecraft
+          containerPort: 25565
+        readinessProbe:
+          tcpSocket:
+            port: minecraft
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: passage-config
+---
 apiVersion: v1
 kind: Service
 metadata:
   name: passage
   namespace: passage
-  annotations:
-    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
-    service.beta.kubernetes.io/aws-load-balancer-proxy-protocol: "*"
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
-  ports:
-  - port: 25565
-    targetPort: 25565
-    protocol: TCP
   selector:
-    app: passage
+    app.kubernetes.io/name: passage
+  ports:
+  - name: minecraft
+    port: 25565
+    targetPort: minecraft
 ```
 
-## OpenTelemetry
-
-```yaml
-# In the Passage config
-otel:
-  environment: "production"
-  traces:
-    address: "http://tempo.monitoring:4318/v1/traces"
-  metrics:
-    address: "http://mimir.monitoring:4318/v1/metrics"
+```bash
+kubectl apply --filename passage.yaml
 ```
 
-## Horizontal Pod Autoscaling
-
-```yaml
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: passage
-  namespace: passage
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: passage
-  minReplicas: 2
-  maxReplicas: 10
-  metrics:
-  - type: Resource
-    resource:
-      name: cpu
-      target:
-        type: Utilization
-        averageUtilization: 70
-```
+For Agones, the pod also needs a service account that may create `gameserverallocations` in the API group `allocation.agones.dev`. The chart shows the [necessary role](https://github.com/scrayosnet/passage/blob/main/helm/templates/clusterrole.yaml).
 
 ## Troubleshooting
 
-### Pods Not Starting
-
 ```bash
-kubectl get pods -n passage
-kubectl logs -n passage -l app=passage
-kubectl describe pod -n passage <pod-name>
+kubectl get pods --namespace passage
+kubectl logs --namespace passage --selector app.kubernetes.io/name=passage
 ```
 
-### Can't Connect from Minecraft
+| Symptom | Likely cause |
+|---------|--------------|
+| `ImagePullBackOff` | The [image tag](#install-the-chart) does not exist |
+| `CrashLoopBackOff` | The configuration is invalid or a gRPC service cannot be reached. The log says which |
+| The pod runs, but nobody can connect | `config` is empty or no route matches. Look for `routes=0` in the log |
+| Many players are rejected at once | They [share an address](#preserve-player-addresses) and exceed the rate limit |
+| With Agones, players wait for two minutes and then read about a timeout | No server matches the selectors. [`backoff.max_attempts`](/adapters/target-discovery/#agones) makes Passage give up sooner |
+| With Agones, players read "No available server" right away | Passage may not allocate servers, or Agones [reports a hostname](#agones) |
+| `exec format error` | The image only exists for x86_64. In a mixed cluster, set `nodeSelector` to `kubernetes.io/arch: amd64` |
+| The pod restarts over and over, although the configuration is valid | A gRPC service takes too long to start. The chart gives Passage 5 seconds, which `startupProbe.failureThreshold` extends |
+
+For problems with Agones, ask Kubernetes what Passage may do and which servers there are:
 
 ```bash
-kubectl get svc passage -n passage
-kubectl port-forward -n passage svc/passage 25565:25565  # Test locally
+kubectl auth can-i create gameserverallocations.allocation.agones.dev \
+  --as system:serviceaccount:passage:passage \
+  --namespace minecraft
+kubectl get gameservers --namespace minecraft
 ```
-
-### Agones Discovery Not Working
-
-```bash
-# Check RBAC permissions
-kubectl auth can-i watch gameservers \
-  --as=system:serviceaccount:passage:passage \
-  -n minecraft
-
-# Check GameServers exist
-kubectl get gameservers -n minecraft
-
-# Check Passage logs
-kubectl logs -n passage -l app=passage | grep agones
-```
-
-## Best Practices
-
-- Use **specific image tags** (not `latest`) for reproducible deployments
-- Run at least **2 replicas** with pod anti-affinity for high availability
-- Use `externalTrafficPolicy: Local` to preserve client IP addresses
-- Store the auth secret in a Kubernetes Secret, not in the ConfigMap
-- Enable rate limiting in production
-- Configure liveness and readiness probes
-- Set appropriate resource requests and limits
-- Use RBAC with minimal permissions

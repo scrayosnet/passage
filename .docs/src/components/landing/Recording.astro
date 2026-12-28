@@ -1,0 +1,51 @@
+---
+import poster from '../../assets/transfer.jpg';
+import recording from '../../assets/transfer.mp4?url';
+---
+
+<video
+	class="not-content"
+	src={recording}
+	poster={poster.src}
+	width="1280"
+	height="720"
+	aria-label="A player leaves a cherry grove on one server, reads “Transferring to new server” for a moment and arrives above a village on another."
+	controls
+	loop
+	muted
+	playsinline
+	preload="none"></video>
+
+<style>
+	video {
+		display: block;
+		width: 100%;
+		height: auto;
+		border-radius: 1.75rem;
+		background: var(--landing-raised);
+	}
+	@media (max-width: 48rem) {
+		video {
+			border-radius: 1rem;
+		}
+	}
+</style>
+
+<script>
+	// Plays while it is visible, unless the visitor prefers less motion or has paused it.
+	const video = document.querySelector<HTMLVideoElement>('video[aria-label]');
+	if (video && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		let visible = false;
+		let pausedByVisitor = false;
+		video.addEventListener('pause', () => (pausedByVisitor = visible));
+		video.addEventListener('play', () => (pausedByVisitor = false));
+		new IntersectionObserver(
+			([entry]) => {
+				visible = entry.isIntersecting;
+				if (!visible) video.pause();
+				else if (!pausedByVisitor) video.play().catch(() => {});
+			},
+			{ threshold: 0.4 },
+		).observe(video);
+	}
+</script>

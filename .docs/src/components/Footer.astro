@@ -1,0 +1,75 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+
+const isLanding = Astro.url.pathname === '/';
+const columns = [
+	{ title: 'Documentation', links: [['Get started', '/setup/'], ['Architecture', '/overview/architecture/'], ['Adapters', '/adapters/'], ['Configuration', '/reference/configuration/']] },
+	{ title: 'Deploy', links: [['Installation', '/setup/installation/'], ['Kubernetes', '/setup/kubernetes/'], ['Scaling', '/advanced/scaling/'], ['Observability', '/advanced/observability/']] },
+	{ title: 'Project', links: [['GitHub', 'https://github.com/scrayosnet/passage'], ['Releases', 'https://github.com/scrayosnet/passage/releases'], ['Discord', 'https://discord.gg/xZ4wbuuKZf'], ['Security policy', 'https://github.com/scrayosnet/passage/blob/main/SECURITY.md']] },
+];
+---
+
+{isLanding ? (
+	<footer>
+		<div class="about">
+			<strong>Passage</strong>
+			<p>Open source under the MIT license. Not affiliated with Mojang or Microsoft.</p>
+		</div>
+		{columns.map(({ title, links }) => (
+			<nav aria-label={title}>
+				<strong>{title}</strong>
+				{links.map(([label, href]) => <a {href}>{label}</a>)}
+			</nav>
+		))}
+	</footer>
+) : (
+	<Default />
+)}
+
+<style>
+	footer {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: 2.5rem 1.5rem;
+		padding-block: 3rem;
+		border-top: 1px solid var(--sl-color-gray-5);
+		font-size: var(--sl-text-sm);
+	}
+	.about {
+		grid-column: 1 / -1;
+	}
+	.about strong {
+		font-family: var(--font-display);
+		font-size: 1.25rem;
+	}
+	.about p {
+		max-width: 32ch;
+		margin-top: 0.5rem;
+		color: var(--sl-color-gray-3);
+	}
+	strong {
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	nav {
+		display: grid;
+		align-content: start;
+		justify-items: start;
+		gap: 0.625rem;
+	}
+	a {
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+	}
+	a:hover {
+		color: var(--sl-color-text-accent);
+	}
+	@media (min-width: 50rem) {
+		footer {
+			grid-template-columns: 2fr repeat(3, 1fr);
+		}
+		.about {
+			grid-column: auto;
+		}
+	}
+</style>

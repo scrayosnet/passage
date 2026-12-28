@@ -1,0 +1,351 @@
+---
+const FAVICON = [
+	'..####..', '.#oooo#.', '#oo##oo#', '#o#oo#o#', '#o#oo#o#', '#oo##oo#', '.#oooo#.', '..####..',
+];
+
+// Hostnames, as they are matched by the routes of a single instance.
+const listings = [
+	{ host: 'mc.example.net', motd: 'Season 4 is live', players: '1,204/5,000', color: '#ff7a3d' },
+	{ host: 'beta.example.net', motd: 'Whitelist only', players: '12/50', color: '#a56bf0' },
+	{ host: 'eu.partner.example', motd: 'Willkommen zurück!', players: '318/500', color: '#43b787' },
+];
+
+// Simplified from /advanced/tracing/#read-a-trace.
+const spans = [
+	{ name: 'connection', start: 0, length: 100, time: '412 ms' },
+	{ name: 'authentication', start: 2, length: 78, time: '321 ms', slow: true },
+	{ name: 'configuration', start: 80, length: 9, time: '38 ms' },
+	{ name: 'discovery', start: 89, length: 8, time: '31 ms' },
+	{ name: 'transfer', start: 97, length: 3, time: '4 ms' },
+];
+
+// The fields of the cookie, see /advanced/cookies/#contents.
+const cookie = [
+	['user_name', 'Alice'],
+	['user_id', '8667ba71-b85a-4004-…'],
+	['client_addr', '198.51.100.7'],
+	['target', 'lobby-1'],
+];
+const chat = [
+	['Alice', 'who is up for arena?'],
+	['Bob', 'me, give me a second'],
+	['Alice', 'arena-7, hurry up'],
+];
+// A rolling update
+const instances = [
+	{ name: 'passage-1', version: '2.1.0', state: 'ready' },
+	{ name: 'passage-2', version: '2.1.0', state: 'ready' },
+	{ name: 'passage-3', version: '2.1.0', state: 'starting' },
+	{ name: 'passage-4', version: '2.0.0', state: 'ready' },
+];
+---
+
+<div class="features not-content">
+	<a class="trace" href="/advanced/tracing/">
+		<div class="text">
+			<h3>See where a slow login spends its time</h3>
+			<p>Export every connection as an OpenTelemetry trace, from the first packet to the transfer. A slow adapter shows up by name.</p>
+		</div>
+		<div class="spans illustration" aria-hidden="true">
+			{spans.map(({ name, start, length, time, slow }) => (
+				<div class:list={['span', { slow }]}>
+					<span>{name}</span>
+					<div><i style={`margin-left: ${start}%; width: ${length}%`} /></div>
+					<span>{time}</span>
+				</div>
+			))}
+		</div>
+	</a>
+
+	<a class="detail" href="/advanced/cookies/">
+		<dl class="cookie illustration" aria-hidden="true">
+			{cookie.map(([name, value]) => <div><dt>{name}</dt><dd>{value}</dd></div>)}
+			<div class="signature"><dt>signature</dt><dd>9f2c 71ab 04de 8835 …</dd></div>
+		</dl>
+		<h3>Switch servers without asking Mojang</h3>
+		<p>A signed cookie tells your servers who the player is. They can check it themselves instead of waiting for Mojang.</p>
+	</a>
+
+	<a class="detail" href="/overview/comparison/">
+		<div class="chat illustration" aria-hidden="true">
+			{chat.map(([name, text]) => <p><span>&lt;{name}&gt;</span> {text}</p>)}
+			<p class="input">gg, one more round?<i /></p>
+		</div>
+		<h3>Chat signing just works</h3>
+		<p>Messages travel straight from the player to the server. Nothing in between can break their signatures.</p>
+	</a>
+
+	<a class="detail" href="/advanced/scaling/">
+		<div class="instances illustration" aria-hidden="true">
+			{instances.map(({ name, state, version }) => (
+				<div class={state}><i /><span>{name}</span><span>{version}</span><span>{state}</span></div>
+			))}
+		</div>
+		<h3>Add instances whenever you like</h3>
+		<p>They only need the same configuration. Put any TCP load balancer in front, then add, update or remove them one at a time.</p>
+	</a>
+
+	<a class="routes" href="/adapters/status/">
+		<div class="text">
+			<h3>One entry point, many networks</h3>
+			<p>Routes match the hostname that players connect to. Each one brings its own server list entry, login rules and servers, all from the same instance.</p>
+		</div>
+		<div class="listings illustration" aria-hidden="true">
+			{listings.map(({ host, motd, players, color }) => (
+				<div class="listing" style={`--color: ${color}`}>
+					<svg viewBox="0 0 8 8" shape-rendering="crispEdges">
+						{FAVICON.flatMap((line, y) => [...line].map((pixel, x) => pixel !== '.' && <rect {x} {y} width="1" height="1" class={pixel === '#' ? 'dark' : 'bright'} />))}
+					</svg>
+					<div><strong>{host}</strong><span>{motd}</span></div>
+					<span class="count">{players}</span>
+					<span class="bars"><i /><i /><i /><i /><i /></span>
+				</div>
+			))}
+		</div>
+	</a>
+</div>
+
+<style>
+	.features {
+		display: grid;
+		gap: 1.25rem;
+	}
+	a {
+		min-width: 0;
+		border-radius: 1.75rem;
+		color: var(--sl-color-gray-2);
+		text-decoration: none;
+	}
+	h3 {
+		margin: 0;
+		font-size: 1.5rem;
+		font-weight: 700;
+		line-height: 1.15;
+		color: var(--sl-color-white);
+	}
+	p {
+		margin: 0.625rem 0 0;
+		max-width: 52ch;
+		line-height: 1.6;
+	}
+	i {
+		display: block;
+	}
+
+	.trace,
+	.routes {
+		display: grid;
+		gap: 2rem;
+		align-items: center;
+		padding: clamp(1.5rem, 4vw, 3rem);
+		background: var(--landing-raised);
+	}
+	.spans {
+		display: grid;
+		gap: 0.5rem;
+	}
+	.span {
+		display: grid;
+		grid-template-columns: 7.5rem 1fr 4rem;
+		align-items: center;
+		font-family: var(--sl-font-system-mono);
+		font-size: var(--sl-text-xs);
+	}
+	.span div {
+		padding-block: 0.25rem;
+		/* A grid line for every quarter of the login. */
+		background: repeating-linear-gradient(90deg, var(--sl-color-gray-5) 0 1px, transparent 1px 25%);
+	}
+	.span i {
+		height: 1.5rem;
+		border-radius: 0.25rem;
+		background: var(--sl-color-gray-4);
+	}
+	.span span:last-child {
+		text-align: end;
+		color: var(--sl-color-gray-3);
+	}
+	.slow i {
+		background: linear-gradient(90deg, #ff2f6e, #ff7a3d);
+	}
+	.slow span,
+	.slow span:last-child {
+		color: var(--sl-color-white);
+	}
+
+	.detail {
+		display: flex;
+		flex-direction: column;
+		padding: 1.25rem 1.25rem 2rem;
+		background: var(--landing-raised);
+	}
+	.detail > :not(.illustration) {
+		margin-inline: 0.5rem;
+	}
+	.detail > .illustration {
+		display: grid;
+		align-content: center;
+		height: 13.5rem;
+		margin: 0 0 1.75rem;
+		padding: 1.25rem;
+		border-radius: 1rem;
+		overflow: clip;
+		background: var(--landing-inset);
+		font-family: var(--sl-font-system-mono);
+		font-size: var(--sl-text-xs);
+		white-space: nowrap;
+	}
+
+	.detail > .cookie {
+		align-content: end;
+		padding-block: 0;
+	}
+	.cookie div {
+		display: grid;
+		grid-template-columns: 6.5rem 1fr;
+		padding-block: 0.4375rem;
+	}
+	.cookie dt {
+		color: var(--sl-color-gray-3);
+	}
+	.cookie dd {
+		margin: 0;
+		color: var(--sl-color-white);
+	}
+	/* The seal that covers everything above it */
+	.cookie .signature {
+		margin: 0.875rem -1.25rem 0;
+		padding: 0.75rem 1.25rem;
+		background: linear-gradient(90deg, #ff2f6e, #ff7a3d);
+	}
+	.signature dt,
+	.signature dd {
+		color: #1c0d0a;
+	}
+
+	.detail > .chat {
+		align-content: end;
+		gap: 0.5rem;
+		padding: 0 0 0.75rem;
+		font-size: var(--sl-text-sm);
+	}
+	.chat p {
+		margin: 0;
+		padding-inline: 1.25rem;
+		color: var(--sl-color-white);
+	}
+	.chat span {
+		color: var(--sl-color-gray-3);
+	}
+	.chat .input {
+		margin: 0.5rem 0.75rem 0;
+		padding: 0.5rem;
+		background: var(--sl-color-gray-6);
+	}
+	.input i {
+		display: inline-block;
+		width: 0.5em;
+		height: 2px;
+		margin-left: 2px;
+		background: currentColor;
+	}
+
+	.instances div {
+		display: grid;
+		grid-template-columns: 0.5rem 1fr auto 4.5rem;
+		gap: 0.75rem;
+		align-items: center;
+		padding-block: 0.625rem;
+		color: var(--sl-color-gray-2);
+	}
+	.instances div + div {
+		border-top: 1px solid var(--sl-color-gray-5);
+	}
+	.instances i {
+		aspect-ratio: 1;
+		background: #43b787;
+	}
+	.instances span:nth-child(2) {
+		color: var(--sl-color-white);
+	}
+	.instances span:last-child {
+		text-align: end;
+	}
+	.instances .starting i {
+		background: #ff7a3d;
+	}
+
+	.listings {
+		display: grid;
+		font-size: var(--sl-text-sm);
+		gap: 0.625rem;
+	}
+	.listing {
+		display: flex;
+		align-items: center;
+		gap: 0.875rem;
+		padding: 0.625rem 0.875rem 0.625rem 0.625rem;
+		border-radius: 0.75rem;
+		background: var(--landing-inset);
+	}
+	.listing svg {
+		width: 2.5rem;
+		height: 2.5rem;
+		padding: 0.25rem;
+		border-radius: 0.375rem;
+		background: color-mix(in srgb, var(--color) 18%, transparent);
+	}
+	.dark {
+		fill: var(--color);
+	}
+	.bright {
+		fill: color-mix(in srgb, var(--color) 45%, transparent);
+	}
+	.listing div {
+		display: grid;
+		flex: 1;
+		min-width: 0;
+		line-height: 1.4;
+	}
+	.listing strong {
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	.count {
+		font-variant-numeric: tabular-nums;
+	}
+	.bars {
+		display: flex;
+		align-items: end;
+		gap: 2px;
+	}
+	.bars i {
+		width: 3px;
+		height: calc(4px + var(--bar, 0) * 2.5px);
+		background: #43b787;
+	}
+	.bars i:nth-child(2) { --bar: 1; }
+	.bars i:nth-child(3) { --bar: 2; }
+	.bars i:nth-child(4) { --bar: 3; }
+	.bars i:nth-child(5) { --bar: 4; }
+
+	@media (max-width: 40rem) {
+		.span {
+			grid-template-columns: 7.25rem 1fr 3.5rem;
+		}
+		.bars {
+			display: none;
+		}
+	}
+	@media (min-width: 60rem) {
+		.features {
+			grid-template-columns: repeat(3, 1fr);
+		}
+		.trace,
+		.routes {
+			grid-column: 1 / -1;
+			grid-template-columns: 2fr 3fr;
+			gap: 4rem;
+		}
+	}
+</style>

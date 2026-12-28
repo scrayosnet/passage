@@ -1,98 +1,65 @@
 ---
 title: Introduction
-description: Learn about Passage, the Minecraft Server Transfer Router that replaces traditional proxies with a stateless, transfer-based architecture.
+description: Passage is the entrance to a Minecraft network. Learn how it moves players with transfer packets, how that differs from a proxy and whether it suits you.
 sidebar:
-  order: 1
+    order: 1
+head:
+  - tag: title
+    content: What Is Passage? A Transfer Router for Minecraft
 ---
 
-If you've run a Minecraft network on BungeeCord, Waterfall, or Velocity, you know the pain: restarting the proxy disconnects every player, clustering requires synchronized state across instances, packet transcoding breaks chat signing, and every new Minecraft release is a waiting game. Passage eliminates all of that.
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-## What is Passage?
+Passage is the entrance to a Minecraft network. Players connect to it, and it decides which of your servers they play on. That much is true of a proxy like Velocity or BungeeCord as well. The difference is what happens next: a proxy stays between player and server the whole time, while Passage leaves.
 
-Passage is a stateless Minecraft transfer router. Instead of maintaining persistent connections and transcoding every packet like a traditional proxy, it authenticates players, routes them to the right backend server, and gets out of the way:
+```mermaid
+flowchart LR
+    A[Player] -->|1. logs in| P[Passage]:::passage
+    P -->|2. sends transfer| A
+    A -->|3. plays on| S[Your server]
+```
 
-1. **Authenticates** the connecting player with Mojang
-2. **Validates** their connection and issues an authentication cookie
-3. **Routes** them to the appropriate backend server
-4. **Transfers** them using Minecraft's native transfer packet (1.20.5+)
-5. **Disconnects** — the player is now directly connected to the backend
+Since version 1.20.5, a server can tell the client to [connect to a different address](https://minecraft.wiki/w/Commands/transfer). Passage uses this *transfer* for every player:
 
-No ongoing packet handling. No per-player state. No bottleneck.
+1. It verifies the account, by default with Mojang.
+2. It picks a server.
+3. It tells the client the address and closes the connection.
 
-## Why Passage?
+The client then connects to that server by itself. For the player, this looks like a slightly longer login.
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+## What you gain
+
+- **Restart whenever you like.** Nobody who is playing notices when Passage restarts, because they are not connected to it.
+- **Less in the way.** Game traffic takes the direct route. Nothing decodes it, delays it or has to understand it.
+- **Signed chat stays intact.** Messages go straight to the server, so nothing can break their signatures.
+- **Easy to run twice.** Instances share nothing at runtime. Put a load balancer in front of as many as you need.
+- **Your own rules.** Every step can be configured per hostname, or handed to [a service you write yourself](/advanced/grpc-adapters/).
+
+## What you give up
+
+- **Older clients.** Everyone needs Minecraft 1.20.5 or newer.
+- **Proxy plugins.** There is nothing that sees all players at all times. Global chat, player lists or `/server` have to come from your servers.
+- **Hidden servers.** Players connect to your servers directly, so each one needs a public address and [has to be secured](/setup/backend-servers/#keep-them-safe).
+- **A safety net.** If a server crashes, its players land in the server list and not in a lobby.
+
+The [comparison](/overview/comparison/) goes into detail and helps you decide.
+
+## A few terms
+
+| Term | Meaning |
+|------|---------|
+| Route | What Passage does for a certain hostname. One instance can have many |
+| Adapter | Answers one question within a route, such as "Which servers are there?" |
+| Target | A server that players can be sent to |
+| Action | Changes the list of targets for a player, for example by filtering it |
+| gRPC service | A program that you write and run yourself. Passage asks it over the network. You only need one for rules that Passage does not come with |
+| Agones | Software that starts and stops game servers on Kubernetes |
+
+## Where to go next
 
 <CardGrid>
-  <Card title="Zero-Downtime Updates" icon="approve-check">
-    Restart Passage while thousands of players are online — nobody notices. Players are connected directly to backend servers, not Passage. Roll out updates, change config, swap instances freely.
-  </Card>
-
-  <Card title="No Packet Transcoding" icon="rocket">
-    Passage only handles the login and transfer phase. Game packets flow directly between players and backends, with zero transcoding overhead and no CPU bottleneck as your network grows.
-  </Card>
-
-  <Card title="Full Chat Signing" icon="seti:lock">
-    Traditional proxies intercept and modify chat packets, breaking Mojang's cryptographic signing chain. Because Passage never relays game packets, chat signatures stay intact — no workarounds needed.
-  </Card>
-
-  <Card title="Trivial Horizontal Scaling" icon="up-caret">
-    No shared state means no complex multi-proxy cluster setup. Put a load balancer in front of as many Passage instances as you need. Each one operates independently, with an idle footprint in the low double-digit MB range.
-  </Card>
-
-  <Card title="Always Current" icon="star">
-    When Minecraft 1.22 drops, Passage works immediately. Traditional proxies must update to understand every new packet type. Passage only handles the login/configuration phase, which rarely changes.
-  </Card>
-
-  <Card title="Fully Customizable" icon="setting">
-    Pluggable adapter system for status, authentication, discovery, and routing. Fixed configs for simple setups, HTTP/gRPC adapters for dynamic logic, and native Kubernetes/Agones integration.
-  </Card>
+    <LinkCard title="Getting started" href="/setup/" description="See a transfer happen on your own computer." />
+    <LinkCard title="Architecture" href="/overview/architecture/" description="Follow a login from the first packet to the transfer." />
+    <LinkCard title="Example setups" href="/setup/examples/" description="Start with a configuration that resembles your network." />
+    <LinkCard title="Comparison" href="/overview/comparison/" description="Find out if a proxy suits you better." />
 </CardGrid>
-
-## Key Concepts
-
-### Transfer Packet
-Passage leverages the `Transfer` packet introduced in Minecraft 1.20.5. This packet tells the client to connect to a different server address — without the proxy staying in the middle. After transfer, the player's connection to Passage drops entirely.
-
-### Adapters
-Passage uses a flexible adapter system with five categories, each configured per route:
-- **Status Adapters**: Server list response (MOTD, player count, favicon)
-- **Authentication Adapters**: Player identity verification (Mojang, disabled, fixed, gRPC)
-- **Discovery Adapters**: Find available backend servers (fixed, DNS, Agones, gRPC)
-- **Discovery Action Adapters**: Filter and sort the discovered target list
-- **Localization Adapters**: Disconnect message translations
-
-### Stateless Design
-Passage holds no state after a player transfers. This means:
-- No memory overhead per connected player
-- Instant recovery from Passage restarts — no sessions to lose
-- No split-brain scenarios in multi-instance deployments
-
-## Comparison to Traditional Proxies
-
-| | BungeeCord / Velocity | Passage |
-|---|---|---|
-| Restart impact | All players disconnected | Nobody notices |
-| Memory per player | ~10–50 MB/1000 players | Negligible |
-| Chat signing | Broken or workaround required | Preserved natively |
-| New MC version | Wait for proxy update | Works immediately |
-| Horizontal scaling | Complex shared-state setup | Standard load balancer |
-
-See the [full comparison](/overview/comparison/) for more detail.
-
-## Use Cases
-
-Passage is ideal for:
-- **Existing networks on Velocity/BungeeCord** that want zero-downtime deploys and better scalability
-- **Cloud-native deployments** on Kubernetes with dynamic server discovery via Agones or DNS
-- **High-availability setups** where proxy restarts cannot disconnect players
-- **Networks that need chat signing** to work correctly end-to-end
-
-## System Requirements
-
-- Minecraft client version 1.20.5 or higher (required for the transfer packet)
-- Linux, macOS, or Windows server
-- Low double-digit MB of RAM at idle; size limits with headroom for connection bursts
-- Optional: Kubernetes cluster for Agones integration
-
-Ready to get started? Check out the [Installation Guide](/setup/installation/).

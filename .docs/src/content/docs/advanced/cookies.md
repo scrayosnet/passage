@@ -1,106 +1,150 @@
 ---
 title: Cookies
-description: Learn what cookies are available and how to use them.
+description: What Passage stores on the client, and how your servers can use it to recognize players without asking Mojang.
+sidebar:
+    order: 2
+head:
+  - tag: title
+    content: Minecraft Cookies for Transferred Players | Passage
 ---
 
-Passage uses Minecraft's cookie storage mechanism (introduced in 1.20.5) to cache authentication data and track sessions. Two cookies are used:
+Since 1.20.5, a server can store small pieces of data on the client, which keeps them during a transfer. Passage uses two of these cookies:
 
-- **`passage:authentication`** - HMAC-signed cookie that enables fast re-authentication by skipping Mojang API calls
-- **`passage:session`** - Session tracking with unique UUIDs across reconnections
+| Cookie | Purpose | Signed | Requires |
+|--------|---------|--------|----------|
+| `passage:authentication` | Proves who the player is | yes | [`auth_secret`](/reference/configuration/#auth_secret) |
+| `passage:session` | Ties the servers a player visits together | no | nothing |
 
-## Authentication Cookie
+Passage itself uses the authentication cookie when one of your servers sends a player back to it. Your Minecraft servers can use it too, but **only with a plugin that you write yourself**. There is no ready-made one yet. If you want neither, keep `online-mode=true` on your servers and skip this page.
 
-Key: `passage:authentication`
+The client forgets its cookies when it disconnects. They only live as long as the player moves from server to server by transfer.
 
-Caches validated player profile data to skip Mojang API calls on reconnection. Binary format: 32-byte HMAC-SHA256 signature followed by JSON data.
+```mermaid
+sequenceDiagram
+    participant Player
+    participant Passage
+    participant Lobby
+
+    Player->>Passage: Joins from the server list
+    Note over Passage: Checks the player with Mojang
+    Passage-->>Player: Stores the cookies, sends transfer
+    Player->>Lobby: Connects by transfer
+    Lobby->>Player: Asks for the cookie
+    Player-->>Lobby: The authentication cookie
+    Note over Lobby: Checks the signature instead of asking Mojang
+```
+
+## Authentication cookie
+
+Without this cookie, every server in online mode has to ask Mojang again after a transfer. The cookie saves that step. It says "Passage has verified this player", signed with a secret that only Passage and your servers know.
+
+### Turn it on
+
+Generate a secret and store it where Passage looks for it:
+
+```bash
+openssl rand -base64 32 | tr -d '\n' > config/auth_secret
+chmod 600 config/auth_secret
+```
+
+All Passage instances and all servers that check the cookie need the same secret. It is used byte for byte, so a line break at the end would be part of it. To store it elsewhere, set `AUTH_SECRET_FILE` to the path. With Docker on Linux, also run `sudo chown 65534 config/auth_secret`, because the container uses an unprivileged user. For Kubernetes, see [Store the secret](/setup/kubernetes/#store-the-secret).
+
+:::danger[Treat the secret like a master key]
+Whoever has it can log in as any player. Do not commit it, and do not use it on an instance that has a route with `disabled` or `fixed` [authentication](/adapters/authentication/). Passage would sign cookies for unverified players there, and servers that do not [check the authentication](#check-it-on-your-servers) would accept them.
+:::
+
+### When Passage uses it
+
+Passage asks for the cookie if a player arrives by transfer, for example because a server sent them back to the lobby. If the cookie is valid, the check at Mojang is skipped. The connection is encrypted either way.
+
+A cookie is valid if
+
+- its signature is correct,
+- it was written less than [`auth_cookie_expiry`](/reference/configuration/#auth_cookie_expiry) seconds ago, 6 hours by default,
+- the player still has the same IP address,
+- and it was issued under the same [authentication](/adapters/authentication/) as the one of the route. With gRPC, this means the same service, and a player who joined with the same hostname and port. Up to 2.0.0-rc8, Passage does not check this.
+
+Otherwise the player goes through the normal check, without noticing. Players who join from the server list always do.
 
 ### Contents
 
+The cookie consists of 32 bytes with the HMAC-SHA256 signature, followed by JSON:
+
 ```json
 {
-  "timestamp": 1707542400,
-  "client_addr": "192.168.1.100:54321",
-  "user_name": "Steve",
+  "timestamp": 1767225600,
+  "client_addr": "198.51.100.7:54321",
+  "user_name": "Alice",
   "user_id": "8667ba71-b85a-4004-af54-457a9734eed7",
-  "target": "lobby-01",
+  "target": "lobby-1",
   "profile_properties": [
-    {
-      "name": "textures",
-      "value": "<base64 skin/cape data>",
-      "signature": "<cryptographic signature>"
-    }
+    { "name": "textures", "value": "...", "signature": "..." }
   ],
-  "extra": {}
+  "extra": { "authentication": "mojang" }
 }
 ```
 
-- **timestamp**: Unix timestamp when created (updated on every transfer)
-- **client_addr**: IP/port binding for security
-- **user_name/user_id**: Player identity
-- **target**: Last connected backend server (updated on every transfer)
-- **profile_properties**: Mojang skin/cape data
-- **extra**: Custom system-specific data
+| Field | Description |
+|-------|-------------|
+| `timestamp` | When the cookie was written, in seconds since 1970 |
+| `client_addr` | IP address and port of the player |
+| `user_name`, `user_id` | Name and UUID |
+| `target` | [Identifier](/adapters/target-discovery/#what-a-target-looks-like) of the server the player was sent to. May be missing or `null` |
+| `profile_properties` | Skin and cape. The `signature` may be `null` |
+| `extra` | `authentication` names how Passage verified the player: `mojang`, `disabled`, or a value that starts with `fixed` or `grpc:`. It is missing up to 2.0.0-rc8. Otherwise free for your own servers |
 
-**Note**: Only `timestamp` and `target` are updated on each transfer. All other fields remain from the initial authentication.
+Passage writes a new cookie before every transfer. It keeps the name, UUID and skin and sets the rest anew. In `extra`, only `authentication` remains. If that was missing, it stays missing, and the `timestamp` stays the same.
 
-### Security & Lifecycle
+### Check it on your servers
 
-**Security:**
-- HMAC-SHA256 signature prevents tampering/forgery
-- IP address binding (only valid from same IP)
-- Configurable expiry (default 6 hours, recommended: 1 minute for production)
-- Requires `auth_secret` configuration (must be shared across all Passage and backend servers)
+A server that trusts the cookie runs with `online-mode=false` and has to do all of the checks itself. The connection to such a server is not encrypted, because Minecraft only does that in online mode.
 
-**Usage Flow:**
-1. Player authenticates with Mojang (first connection)
-2. Passage signs and stores cookie to client with current timestamp and target
-3. On every transfer/reconnection, client returns cookie
-4. Passage or backend server verifies signature, expiry, and IP
-5. Valid → skip Mojang API and update cookie (timestamp + target only); Invalid → full authentication
-6. Cookie is refreshed on every transfer, extending the expiry window for active players
+1. Request `passage:authentication` from the client during the login, on Paper with `PlayerLoginConnection.retrieveCookie`. Refuse the player if there is none.
+2. Verify the signature, which is the HMAC-SHA256 of everything after the first 32 bytes.
+3. Parse the rest as JSON.
+4. Refuse cookies that are too old, going by `timestamp`.
+5. Compare the IP address in `client_addr` with that of the connection. Ignore the port, which always differs.
+6. Compare `target` with the name of this server, and `user_id` with the player who is logging in.
+7. Refuse cookies if `authentication` in `extra` is not what you expect, usually `mojang`. Up to 2.0.0-rc8, it is always missing.
 
-**Important**: The authentication cookie is updated on **every transfer** with a fresh timestamp and current target. This extends the expiry window for active players, ensuring they remain authenticated across server switches without re-contacting Mojang. Only the `timestamp` and `target` fields are updated; all other authentication data (username, UUID, profile properties) remains from the initial Mojang authentication.
+```java
+static byte[] verify(byte[] cookie, byte[] secret) throws GeneralSecurityException {
+    if (cookie.length < 32) return null;
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+    mac.update(cookie, 32, cookie.length - 32);
 
-### Configuration
-
-```yaml
-auth_cookie_expiry: 60       # Recommended: 60 seconds (1 minute)
-auth_secret: "<the secret>"  # The secret itself, not a path
+    byte[] signature = Arrays.copyOf(cookie, 32);
+    if (!MessageDigest.isEqual(signature, mac.doFinal())) return null;
+    return Arrays.copyOfRange(cookie, 32, cookie.length); // the JSON
+}
 ```
 
-Or via environment variables:
+If you do not need this, keep `online-mode=true`. The server then asks Mojang itself and needs no cookie. See [Prepare your backend servers](/setup/backend-servers/).
 
-```bash
-export PASSAGE_AUTH_COOKIE_EXPIRY=60
-export AUTH_SECRET_FILE=config/auth_secret
-```
+### Choose the expiry
 
-The `auth_cookie_expiry` setting controls how long cookies remain valid (in seconds). It defaults to `21600` (6 hours). **Recommended: 60 seconds (1 minute)** for production environments. Since cookies are refreshed on every transfer, active players will never experience authentication issues. Only returning players who haven't connected within the expiry window will need to re-authenticate with Mojang.
+The age counts from the moment the cookie was written, not from the player's last action. After an hour on a server, the cookie is an hour old.
 
-:::caution[`auth_secret` holds the secret, not a path]
-The `auth_secret` config field contains the secret **value**. To keep the secret out of your config file, put it in a separate file instead: Passage reads the entire contents of the file at `AUTH_SECRET_FILE` (default: `config/auth_secret`) and uses it as `auth_secret`. This is the recommended approach.
-:::
+- **If only your servers use it** right after a transfer from Passage, 60 seconds are plenty.
+- **If players return to Passage** and should skip the check at Mojang then, the expiry has to be longer than they usually stay on a server. Alternatively, let the server write a fresh cookie right before it sends them back. Copy `extra` from the old one. Passage trusts a cookie without `authentication` on every route, but does not extend it.
 
-Generate and secure the secret:
+Shorter is safer. When the client shows the cookie, the connection is not encrypted yet. Someone who records it could use it from the same IP address until it expires.
 
-```bash
-openssl rand -base64 32 > config/auth_secret
-chmod 600 config/auth_secret
-echo "config/auth_secret" >> .gitignore
-```
+### Change the secret
 
-## Session Cookie
+Do this when you update from 2.0.0-rc8 or older, if a route with `disabled` or `fixed` authentication has ever used the secret. Cookies from these versions do not say so.
 
-Key: `passage:session`
+Replace it on all instances and servers at the same time. Existing cookies become invalid at once, and players are checked with Mojang again. As long as servers have different secrets, those that run in offline mode refuse the players.
 
-Tracks unique player sessions across reconnections using a UUIDv4. Not signed (no sensitive data). Persists until client restart.
+## Session cookie
 
-### Contents
+`passage:session` gives a visit an ID that stays the same across all transfers, so that you can find a player's path through your network in logs and traces.
 
 ```json
 {
-  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  "server_address": "play.example.com",
+  "id": "a1b2c3d4-e5f6-4890-abcd-ef1234567890",
+  "server_address": "mc.example.net",
   "server_port": 25565,
   "extra": {
     "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -108,101 +152,30 @@ Tracks unique player sessions across reconnections using a UUIDv4. Not signed (n
 }
 ```
 
-- **id**: Unique session identifier (UUIDv4)
-- **server_address/server_port**: From handshake
-- **extra**: System-specific data. Contains the W3C Trace Context (`traceparent` header) of the active OpenTelemetry span for the connection, enabling backend servers to continue the trace without creating a new root span.
+| Field | Description |
+|-------|-------------|
+| `id` | Random ID of the visit |
+| `server_address`, `server_port` | What the player originally connected to |
+| `extra` | Trace of the last connection to Passage, if [tracing](/advanced/tracing/#follow-players-across-servers) is on |
 
-### Trace Propagation
+:::caution[Not signed]
+Players can change this cookie. Use it for logs and statistics, never to decide what someone is allowed to do.
+:::
 
-When Passage creates the session cookie, it injects the current OpenTelemetry span context into `extra` using the W3C Trace Context propagator. The `traceparent` field follows the standard format:
+## If you write cookies yourself
 
-```
-00-<trace-id>-<parent-span-id>-<trace-flags>
- │   32 hex     16 hex           01 = sampled
- │   chars      chars
- └── version
-```
+- A cookie can hold up to 5,120 bytes.
+- `extra` maps text to text. Numbers or nested objects are not allowed.
+- All fields are required, except for `target` and `extra`.
+- Passage closes the connection if it cannot read a session cookie, or an authentication cookie with a valid signature. Stick to the formats above.
 
-Backend servers can extract this context to continue the distributed trace as a child span, giving you an unbroken trace ID from Passage through every backend hop. See [Distributed Tracing](/advanced/tracing) for details.
+## The cookie does not work?
 
-### Use Cases
+| Symptom | Check |
+|---------|-------|
+| The client has no authentication cookie | `auth_secret` is not set. Passage only complains about a missing file if `AUTH_SECRET_FILE` is set |
+| Servers reject the signature | The secrets differ, often by a line break at the end of a file |
+| Passage still asks Mojang | The player joined from the server list, or the cookie is older than `auth_cookie_expiry` |
+| It fails for some players only | Their IP address differs. This happens if one side is reached over IPv4 and the other over IPv6, or if a load balancer hides the address and [PROXY protocol](/reference/configuration/#proxy-protocol) is off |
 
-- Track unique sessions and identify reconnections
-- Correlate logs/traces across connections using the injected `traceparent`
-- Analytics for connection patterns and server preferences
-- Foundation for future session-based features
-
-## Backend Server Integration
-
-Backend servers **should** use the same authentication cookie mechanism to avoid redundant Mojang authentication:
-
-1. **Share the `auth_secret`**: All Passage instances and backend servers must use the same secret
-2. **Validate cookies**: Backend servers can verify the cookie signature and expiry using the shared secret
-3. **Skip authentication**: When a valid cookie is present, backend servers can trust the player identity without contacting Mojang
-4. **Update cookies**: Backend servers should refresh the cookie timestamp on each transfer to extend validity
-
-This creates a **chain of trust** across your entire server network:
-- Player authenticates with Mojang once (on first connection)
-- Cookie is validated and refreshed at each hop (Passage → Backend Server A → Backend Server B)
-- No Mojang API calls needed for transfers between backend servers
-- Active players never need to re-authenticate with Mojang (cookie refreshed on every transfer)
-- Returning players re-authenticate if they haven't connected within the expiry window
-
-## Performance Benefits
-
-Authentication cookies eliminate Mojang API calls for reconnections and server transfers:
-
-- **Reduced Mojang API dependency**: Active players don't trigger Mojang authentication requests
-- **Faster transfers**: Skip authentication handshake between server switches
-- **Improved reliability**: Service remains functional even if Mojang APIs are slow or unavailable
-- **Lower latency**: Local cookie validation is faster than remote API calls
-
-## Security Best Practices
-
-Generate and protect the auth secret. **This secret must be identical** across all Passage instances and backend servers:
-
-```bash
-openssl rand -base64 32 > config/auth_secret
-chmod 600 config/auth_secret
-echo "config/auth_secret" >> .gitignore
-```
-
-For Kubernetes, use a Secret and mount it on all servers:
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: passage-auth-secret
-stringData:
-  auth_secret: "your-base64-secret-here"
----
-# Mount in ALL Passage and backend server deployments
-env:
-- name: AUTH_SECRET_FILE
-  value: /run/secrets/auth-secret
-volumeMounts:
-- name: auth-secret
-  mountPath: /run/secrets
-  readOnly: true
-```
-
-**Secret sharing**: All servers in your network (Passage instances and backend Minecraft servers) must share the same secret to validate cookies.
-
-**Secret rotation**: Rotating invalidates all existing auth cookies. Players will need to re-authenticate with Mojang on their next connection.
-
-## Troubleshooting
-
-**Auth cookie not working** (always full Mojang auth):
-- Check `auth_secret` is configured and consistent across all servers
-- Cookie expires after configured duration (default 6 hours, recommended 60 seconds)
-- IP address must match (NAT changes invalidate cookie)
-- Verify `auth_cookie_expiry` is configured appropriately
-- Check logs for validation errors
-
-**Session cookie not persisting** (new ID every time):
-- Expected behavior on client restart
-- Cookie clears when Minecraft closes
-- Ensure handshake `server_address` matches
-
-**Cookie sizes**: Auth ~500-1500 bytes, Session ~100-200 bytes
+With `RUST_LOG=passage=debug`, Passage logs whether it accepted a cookie.

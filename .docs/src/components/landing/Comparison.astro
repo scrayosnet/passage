@@ -1,0 +1,170 @@
+---
+const rows = [
+	{ topic: 'Restart while people play', passage: 'Everyone stays connected', proxy: 'Everyone is disconnected', wins: true },
+	{ topic: 'Game traffic', passage: 'Direct from player to server', proxy: 'Relayed by the proxy, partly decoded', wins: true },
+	{ topic: 'New Minecraft versions', passage: 'Only login changes matter', proxy: 'Most releases need an update', wins: true },
+	{ topic: 'More than one instance', passage: 'Any TCP load balancer', proxy: 'Player lists need shared state', wins: true },
+	{ topic: 'Custom logic', passage: 'gRPC services in any language', proxy: 'Large ecosystem of plugins' },
+	{ topic: 'Clients before 1.20.5', passage: 'Not supported', proxy: 'Supported', wins: false },
+];
+
+const icons = {
+	yes: 'M3 8.5l3.2 3.2L13 5',
+	no: 'M4 4l8 8M12 4l-8 8',
+	even: 'M3.5 8h9',
+};
+const icon = (wins?: boolean) => icons[wins === undefined ? 'even' : wins ? 'yes' : 'no'];
+---
+
+<div class="scroll not-content">
+	<table>
+		<thead>
+			<tr>
+				<td></td>
+				<th scope="col">
+					<svg class="art" viewBox="-125 -215 250 260" aria-hidden="true">
+						{[0, 1, 2, 3].map((i) => <use href={`#sprite-surface${i}`} />)}
+						<use href="#sprite-ring" />
+					</svg>
+					Passage
+				</th>
+				<th scope="col">
+					<svg class="art" viewBox="-125 -215 250 260" aria-hidden="true">
+						<use href="#sprite-proxy" />
+						<use href="#sprite-leds" />
+					</svg>
+					BungeeCord, Velocity, Gate
+				</th>
+			</tr>
+		</thead>
+		<tbody>
+			{rows.map(({ topic, passage, proxy, wins }) => (
+				<tr>
+					<th scope="row">{topic}</th>
+					<td data-wins={wins}>
+						<svg viewBox="0 0 16 16" aria-hidden="true"><path d={icon(wins)} /></svg>{passage}
+					</td>
+					<td data-wins={wins === undefined ? undefined : !wins}>
+						<svg viewBox="0 0 16 16" aria-hidden="true"><path d={icon(wins === undefined ? undefined : !wins)} /></svg>{proxy}
+					</td>
+				</tr>
+			))}
+		</tbody>
+	</table>
+</div>
+
+<style>
+	table {
+		width: 100%;
+		border-collapse: separate;
+		border-spacing: 0;
+		table-layout: fixed;
+	}
+	th,
+	td {
+		padding: 1.375rem 1.75rem;
+		text-align: start;
+		line-height: 1.45;
+		vertical-align: top;
+	}
+	thead th {
+		padding-block: 0 1.5rem;
+		font-family: var(--font-display);
+		font-size: 1.5rem;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		line-height: 1.15;
+		color: var(--sl-color-white);
+	}
+	.art {
+		display: block;
+		width: 11rem;
+		max-width: 100%;
+		margin: 0 0 1rem -0.75rem;
+	}
+	tbody th {
+		padding-inline-start: 0;
+		font-family: var(--font-display);
+		font-size: 1.1875rem;
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	tbody :is(th, td) {
+		border-top: 1px solid var(--sl-color-gray-5);
+	}
+	tbody td {
+		position: relative;
+		padding-inline-start: 3.75rem;
+	}
+	tr > :nth-child(2) {
+		background: var(--landing-raised);
+		color: var(--sl-color-white);
+	}
+	thead tr > :nth-child(2) {
+		padding-top: 1.25rem;
+		border-radius: 1.75rem 1.75rem 0 0;
+		background: var(--sky-fade), var(--landing-raised);
+	}
+	tbody tr:last-child td:nth-child(2) {
+		border-radius: 0 0 1.75rem 1.75rem;
+	}
+	thead th {
+		vertical-align: bottom;
+	}
+	td > svg {
+		position: absolute;
+		inset-inline-start: 1.75rem;
+		width: 1.25rem;
+		height: 1.45em;
+		fill: none;
+		stroke: var(--sl-color-gray-3);
+		stroke-width: 2.25;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	[data-wins='true'] svg {
+		stroke: #43b787;
+	}
+	[data-wins='false'] svg {
+		stroke: #e5506a;
+	}
+	@media (max-width: 48rem) {
+		/* Stack the topic above its two values. */
+		table,
+		thead,
+		tbody {
+			display: block;
+		}
+		tr {
+			display: grid;
+			grid-template-columns: 1fr 1fr;
+			column-gap: 0.75rem;
+		}
+		thead td {
+			display: none;
+		}
+		thead tr > th:nth-child(n) {
+			padding: 0 0 1rem;
+			background: none;
+			font-size: 1.125rem;
+		}
+		.art {
+			width: 7rem;
+			margin: 0 0 0.5rem -0.5rem;
+		}
+		tbody th {
+			grid-column: 1 / -1;
+			padding: 1rem 0 0;
+			font-size: 1.0625rem;
+		}
+		tbody tr > td:nth-child(n) {
+			border: 0;
+			padding: 0.375rem 0 1rem 1.75rem;
+			background: none;
+			font-size: var(--sl-text-sm);
+		}
+		td > svg {
+			inset-inline-start: 0;
+		}
+	}
+</style>

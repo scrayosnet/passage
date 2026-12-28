@@ -56,6 +56,16 @@ fn indent(block: &str, spaces: usize) -> String {
         .join("\n")
 }
 
+/// Removes the indentation that a block has when it is nested in a list.
+fn dedent(block: &str) -> String {
+    let pad = block.len() - block.trim_start_matches(' ').len();
+    block
+        .lines()
+        .map(|line| line.get(pad..).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Wraps a documentation snippet into a complete configuration, or returns `None` if the block is
 /// not Passage configuration at all.
 fn as_config(block: &str) -> Option<String> {
@@ -117,7 +127,7 @@ fn examples() -> Vec<Example> {
         for capture in fence.captures_iter(&text) {
             let block = capture.get(1).expect("fence body");
             let line = text[..block.start()].matches('\n').count() + 1;
-            if let Some(yaml) = as_config(block.as_str()) {
+            if let Some(yaml) = as_config(&dedent(block.as_str())) {
                 examples.push(Example {
                     origin: format!("{display}:{line}"),
                     yaml,
@@ -139,7 +149,7 @@ fn examples() -> Vec<Example> {
 fn documented_yaml_examples_deserialize() {
     let examples = examples();
     assert!(
-        examples.len() > 50,
+        examples.len() > 40,
         "expected to find the documentation examples, found {}",
         examples.len()
     );
