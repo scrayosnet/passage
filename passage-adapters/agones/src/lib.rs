@@ -174,18 +174,6 @@ impl TryFrom<GameServerAllocation> for Target {
         // add meta data
         let mut meta = HashMap::new();
 
-        // add counters and lists
-        if let Some(counters) = &status.counters {
-            for (name, counter) in counters {
-                meta.insert(name.clone(), counter.count.unwrap_or(0).to_string());
-            }
-        }
-        if let Some(lists) = &status.lists {
-            for (name, list) in lists {
-                meta.insert(name.clone(), list.values.join(","));
-            }
-        }
-
         // add labels and annotations
         for (label, value) in server.labels() {
             meta.insert(label.clone(), value.clone());
@@ -196,6 +184,18 @@ impl TryFrom<GameServerAllocation> for Target {
         if let Some(metadata) = status.metadata {
             meta.extend(metadata.labels);
             meta.extend(metadata.annotations);
+        }
+
+        // add counters and lists, which are the current state and win over a label of the same name
+        if let Some(counters) = &status.counters {
+            for (name, counter) in counters {
+                meta.insert(name.clone(), counter.count.unwrap_or(0).to_string());
+            }
+        }
+        if let Some(lists) = &status.lists {
+            for (name, list) in lists {
+                meta.insert(name.clone(), list.values.join(","));
+            }
         }
 
         Ok(Self {
@@ -263,5 +263,22 @@ mod tests {
             })));
             assert!(target.is_ok(), "{target:?}");
         }
+    }
+
+    #[test]
+    fn a_label_does_not_replace_the_counter_or_list_of_the_same_name() {
+        let target = Target::try_from(allocation(serde_json::json!({
+            "address": "203.0.113.10",
+            "ports": [{ "port": 7001 }],
+            "metadata": {
+                "labels": { "players": "16" },
+                "annotations": { "maps": "all" },
+            },
+            "counters": { "players": { "count": 3, "capacity": 16 } },
+            "lists": { "maps": { "values": ["castle"] } },
+        })))
+        .expect("a target");
+        assert_eq!(target.meta["players"], "3");
+        assert_eq!(target.meta["maps"], "castle");
     }
 }
