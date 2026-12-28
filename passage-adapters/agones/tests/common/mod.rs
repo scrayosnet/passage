@@ -1,8 +1,8 @@
 pub mod k3s;
 
 use crate::common::k3s::{K3s, KUBE_SECURE_PORT};
+use kube::Config;
 use kube::config::Kubeconfig;
-use kube::{Client, Config};
 use std::env::temp_dir;
 use std::sync::{Arc, Weak};
 use testcontainers::core::{AccessMode, CmdWaitFor, ExecCommand, Mount};
@@ -37,18 +37,18 @@ pub async fn agones() -> Arc<AgonesSuite> {
 }
 
 /// A [`AgonesSuite`] is a test suite that bundle a kubernetes cluster (containerized) with Agones and
-/// a [`Client`] to interact with it. Use the [`AgonesSuite::start`] method to create a separate suite
+/// the [`Config`] to connect to it. Use the [`AgonesSuite::start`] method to create a separate suite
 /// and [`agones`] to get a shared one. In general, the shared suite should be preferred to save on
 /// system resources and startup time.
 pub struct AgonesSuite {
     #[allow(dead_code)]
     instance: ContainerAsync<K3s>,
-    client: Client,
+    config: Config,
 }
 
-impl AsRef<Client> for AgonesSuite {
-    fn as_ref(&self) -> &Client {
-        &self.client
+impl AsRef<Config> for AgonesSuite {
+    fn as_ref(&self) -> &Config {
+        &self.config
     }
 }
 
@@ -70,8 +70,8 @@ impl AgonesSuite {
             .await
             .expect("Failed to start K3s container.");
 
-        // Get the container configuration and build a kube client. This client is then used to interact
-        // with the kubernetes cluster.
+        // Get the container configuration and build the kube config that is then used to
+        // connect to the kubernetes cluster.
         let kube_port = instance
             .get_host_port_ipv4(KUBE_SECURE_PORT)
             .await
@@ -87,8 +87,7 @@ impl AgonesSuite {
         let kube_conf = Kubeconfig::from_yaml(&kube_conf_str).expect("Failed to parse kube config");
         let config = Config::from_custom_kubeconfig(kube_conf, &Default::default())
             .await
-            .expect("Failed to create Kubernetes client.");
-        let client = Client::try_from(config.clone()).expect("Failed to create Kubernetes client.");
+            .expect("Failed to create Kubernetes config.");
 
         // Next, use the container kubectl binary to install the Agones CRDs. Following the agones
         // install documentation, we first create the agones namespace. This operation is immediately
@@ -151,12 +150,12 @@ impl AgonesSuite {
             .await
             .expect("Failed to wait for gameserver to be ready");
 
-        AgonesSuite { instance, client }
+        AgonesSuite { instance, config }
     }
 
-    /// Gets a reference to the [`Client`] that can be used to interact with the kubernetes cluster.
-    pub fn client(&self) -> &Client {
-        &self.client
+    /// Gets a reference to the [`Config`] that can be used to connect to the kubernetes cluster.
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 }
 

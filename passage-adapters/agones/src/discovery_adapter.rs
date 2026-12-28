@@ -51,12 +51,26 @@ impl Debug for AgonesDiscoveryAdapter {
 }
 
 impl AgonesDiscoveryAdapter {
-    /// Creates a new adapter using the provided Kubernetes `client`. It must not retry by itself
-    /// (`default_retry` of its configuration), because that may allocate more than one server.
-    pub async fn new_with_client(
-        client: Client,
+    /// Creates a new adapter using the default in-cluster Kubernetes configuration.
+    pub async fn new(config: AgonesDiscoveryAdapterConfig) -> Result<Self, AdapterError> {
+        let kube_config = kube::Config::infer()
+            .await
+            .map_err(|err| failed_initialization(err.into()))?;
+        Self::new_with_config(kube_config, config)
+    }
+
+    /// Creates a new adapter that connects to Kubernetes as `kube_config` says, except that failed
+    /// requests are only repeated by the adapter itself.
+    pub fn new_with_config(
+        mut kube_config: kube::Config,
         config: AgonesDiscoveryAdapterConfig,
     ) -> Result<Self, AdapterError> {
+        // The client would repeat failed requests up to 15 times, even if a server may already have
+        // been allocated.
+        kube_config.default_retry = false;
+        let client =
+            Client::try_from(kube_config).map_err(|err| failed_initialization(err.into()))?;
+
         // Build the client with the optional namespace.
         let api: Api<GameServerAllocation> = if let Some(namespace) = &config.namespace {
             Api::namespaced(client, namespace)
@@ -65,23 +79,6 @@ impl AgonesDiscoveryAdapter {
         };
 
         Ok(Self { config, api })
-    }
-
-    /// Creates a new adapter using the default in-cluster Kubernetes configuration.
-    pub async fn new(config: AgonesDiscoveryAdapterConfig) -> Result<Self, AdapterError> {
-        let failed = |cause| AdapterError::FailedInitialization {
-            adapter_type: ADAPTER_TYPE,
-            cause,
-        };
-
-        // Build the client from the default config. It would repeat failed requests by itself, up to
-        // 15 times and even if a server may already have been allocated.
-        let mut kube_config = kube::Config::infer()
-            .await
-            .map_err(|err| failed(err.into()))?;
-        kube_config.default_retry = false;
-        let client = Client::try_from(kube_config).map_err(|err| failed(err.into()))?;
-        Self::new_with_client(client, config).await
     }
 
     /// Submits a `GameServerAllocation` and returns the resulting [`Target`], retrying on
@@ -219,6 +216,14 @@ impl AgonesDiscoveryAdapter {
     }
 }
 
+/// The error for an adapter that cannot be created because of `cause`.
+fn failed_initialization(cause: Box<dyn std::error::Error + Send + Sync>) -> AdapterError {
+    AdapterError::FailedInitialization {
+        adapter_type: ADAPTER_TYPE,
+        cause,
+    }
+}
+
 /// Whether the API server refused the request for a reason that may be gone in a moment: it has too
 /// much to do, or it cannot reach Agones right now, for example because that restarts.
 ///
@@ -328,9 +333,6 @@ mod tests {
         });
 
         let url = format!("http://{address}").parse().expect("a URL");
-        let mut kube_config = kube::Config::new(url);
-        kube_config.default_retry = false;
-        let client = Client::try_from(kube_config).expect("a client");
         let config = AgonesDiscoveryAdapterConfig {
             backoff: ExponentialBackoff {
                 initial_secs: 0,
@@ -340,8 +342,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let adapter = AgonesDiscoveryAdapter::new_with_client(client, config)
-            .await
+        let adapter = AgonesDiscoveryAdapter::new_with_config(kube::Config::new(url), config)
             .expect("an adapter");
         (adapter, served)
     }
