@@ -51,6 +51,7 @@ use passage_adapters::authentication::Profile;
 use passage_adapters::backoff::ExponentialBackoff;
 use passage_adapters::{Protocol, Target};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 
@@ -604,6 +605,27 @@ pub enum AuthenticationAdapter {
     Mojang(MojangAuthentication),
 }
 
+impl AuthenticationAdapter {
+    /// Names what a player authenticated by this adapter has proven, for auth cookies to be bound
+    /// to. A service may decide differently for every route, so its scope includes the `hostname`
+    /// of the route. The client can read it, so both are only included as a hash.
+    pub(crate) fn scope(&self, hostname: &str) -> String {
+        match self {
+            Self::Disabled => "disabled".to_owned(),
+            Self::Fixed(FixedAuthentication { profile }) => match profile {
+                Some(profile) => format!("fixed:{}", profile.id),
+                None => "fixed".to_owned(),
+            },
+            Self::Grpc(GrpcAuthentication { address }) => {
+                let hash = Sha256::digest(format!("{address}\n{hostname}"));
+                let hash = hash.iter().take(8).map(|byte| format!("{byte:02x}"));
+                format!("grpc:{}", hash.collect::<String>())
+            }
+            Self::Mojang(_) => "mojang".to_owned(),
+        }
+    }
+}
+
 impl Default for AuthenticationAdapter {
     fn default() -> Self {
         Self::Mojang(MojangAuthentication::default())
@@ -1096,6 +1118,39 @@ mod tests {
             let config = read(yaml, &[]).expect("reads");
             assert!(config.validate().is_err(), "{yaml}");
         }
+    }
+
+    #[test]
+    fn authentications_share_a_scope_only_if_they_prove_the_same() {
+        let scope = |yaml: &str| {
+            let yaml = format!("routes: [{{ authentication: {yaml} }}]");
+            read(&yaml, &[]).expect("reads").routes[0]
+                .authentication
+                .scope("a")
+        };
+        assert_eq!(
+            scope("{ type: mojang }"),
+            scope("{ type: mojang, server_id: a }")
+        );
+        let scopes = [
+            "{ type: mojang }",
+            "{ type: disabled }",
+            "{ type: grpc, address: 'http://a' }",
+            "{ type: grpc, address: 'http://b' }",
+            "{ type: fixed }",
+        ]
+        .map(scope);
+        for (index, scope) in scopes.iter().enumerate() {
+            assert!(!scopes[..index].contains(scope), "{scope} is not unique");
+        }
+
+        // A service is told the hostname and may decide by it. Mojang always answers the same.
+        let grpc = AuthenticationAdapter::Grpc(GrpcAuthentication {
+            address: "http://a".to_owned(),
+        });
+        assert_ne!(grpc.scope("play"), grpc.scope("staff"));
+        let mojang = AuthenticationAdapter::default();
+        assert_eq!(mojang.scope("play"), mojang.scope("staff"));
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub struct Route<Stat, Disc, Auth, Loca> {
     pub discovery: Disc,
     /// Adapter used to authenticate the connecting player for this route.
     pub authentication: Auth,
+    /// Names what [`Route::authentication`] vouches for. An auth cookie only skips the
+    /// authentication of routes with the scope it was issued under.
+    pub authentication_scope: String,
     /// Adapter used to resolve localised messages for this route.
     pub localization: Loca,
 }

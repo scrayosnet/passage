@@ -149,11 +149,13 @@ async fn build_routes(config: &mut Config) -> Result<DynRoutes, Box<dyn std::err
     let mut routes: Vec<Arc<DynRoute>> = Vec::with_capacity(config.routes.len());
     for route in std::mem::take(&mut config.routes) {
         debug!(hostname = %route.hostname, "building route");
+        let authentication_scope = route.authentication.scope(&route.hostname);
         routes.push(Arc::new(Route {
             hostname: Regex::new(&route.hostname)?,
             status: DynStatusAdapter::from_config(route.status).await?,
             discovery: DynDiscoveryActionAdapter::from_config(route.discovery).await?,
             authentication: DynAuthenticationAdapter::from_config(route.authentication).await?,
+            authentication_scope,
             localization: DynLocalizationAdapter::from_config(route.localization).await?,
         }));
     }

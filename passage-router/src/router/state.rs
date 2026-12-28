@@ -146,6 +146,10 @@ pub struct State {
 
     /// The auth cookie expiry.
     pub(crate) auth_cookie_expiry: u64,
+
+    /// When the auth cookie that vouched for the player was issued, if it did not name its scope.
+    /// The next cookie keeps both, so that nobody can turn it into one that is worth more.
+    pub(crate) unscoped_since: Option<u64>,
 }
 
 impl State {
@@ -169,6 +173,7 @@ impl State {
             session: None,
             secret,
             auth_cookie_expiry,
+            unscoped_since: None,
         }
     }
 

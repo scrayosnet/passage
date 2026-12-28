@@ -10,6 +10,9 @@ use uuid::Uuid;
 /// The auth cookie key.
 pub const AUTH_COOKIE_KEY: &str = "passage:authentication";
 
+/// The key in [`AuthCookie::extra`] that names the authentication scope the cookie was issued under.
+pub const AUTH_COOKIE_SCOPE_KEY: &str = "authentication";
+
 /// The [`AuthCookie`] holds the authenticated player information for the connecting client. The cookie
 /// is signed using a shared secret. As such, servers the client connects to may skip any additional
 /// authentication and use this instead. It also may include the transfer target for further security.
@@ -41,6 +44,19 @@ pub struct AuthCookie {
     /// information.
     #[serde(default)]
     pub extra: HashMap<String, String>,
+}
+
+impl AuthCookie {
+    /// Whether this cookie may stand in for the authentication of `scope`.
+    ///
+    /// Passage always names the scope. A cookie without one was issued by another holder of the
+    /// secret, or by a release that did not know scopes, and is trusted as before.
+    #[must_use]
+    pub fn vouches_for(&self, scope: &str) -> bool {
+        self.extra
+            .get(AUTH_COOKIE_SCOPE_KEY)
+            .is_none_or(|issued| issued == scope)
+    }
 }
 
 impl Cookie for AuthCookie {

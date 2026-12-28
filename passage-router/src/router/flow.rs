@@ -10,7 +10,7 @@ use crate::adapter::discovery::DynDiscoveryActionAdapter;
 use crate::adapter::held::{HeldAuthenticationAdapter, HeldStatusAdapter};
 use crate::adapter::localization::DynLocalizationAdapter;
 use crate::adapter::status::DynStatusAdapter;
-use crate::cookie::{AuthCookie, Cookie, SessionCookie};
+use crate::cookie::{AUTH_COOKIE_SCOPE_KEY, AuthCookie, Cookie, SessionCookie};
 use crate::crypto;
 use crate::crypto::key_exchange::ClientExchange;
 use crate::router::DynRoute;
@@ -93,6 +93,7 @@ fn routes_with_messages(
             FixedDiscoveryAdapter::new(vec![target]),
         )],
         authentication: authentication_adapter,
+        authentication_scope: "disabled".to_owned(),
         localization: DynLocalizationAdapter::Fixed(FixedLocalizationAdapter::new(
             "en_GB".to_owned(),
             messages,
@@ -430,19 +431,7 @@ async fn a_login_runs_to_the_transfer_packet(version: ProtocolVersion) {
     client.send(login::ClientLoginAcknowledgedPacket).await;
 
     // The configuration phase: the client says who it is, and the server answers with a target.
-    client
-        .send(configuration::ClientClientInformationPacket {
-            locale: "en_GB".into(),
-            view_distance: 12,
-            chat_mode: ChatMode::Enabled,
-            chat_colors: true,
-            displayed_skin_parts: DisplayedSkinParts(0x7f),
-            main_hand: MainHand::Right,
-            enable_text_filtering: false,
-            allow_server_listings: true,
-            particle_status: None,
-        })
-        .await;
+    client.send(client_information()).await;
 
     // A client that had no session is given one before it is sent on.
     let store = client
@@ -517,19 +506,7 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
         "the session the client brought, not a fresh one",
     );
     client.send(login::ClientLoginAcknowledgedPacket).await;
-    client
-        .send(configuration::ClientClientInformationPacket {
-            locale: "en_GB".into(),
-            view_distance: 12,
-            chat_mode: ChatMode::Enabled,
-            chat_colors: true,
-            displayed_skin_parts: DisplayedSkinParts(0x7f),
-            main_hand: MainHand::Right,
-            enable_text_filtering: false,
-            allow_server_listings: true,
-            particle_status: None,
-        })
-        .await;
+    client.send(client_information()).await;
 
     let store = client
         .expect::<configuration::ServerStoreCookiePacket>()
@@ -556,11 +533,27 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
 async fn a_transfer_with_a_valid_auth_cookie_skips_authentication() {
     // From 26.4 on the client signs the key exchange with the name it sent, not the cookie's.
     for version in [versions::V26_3, versions::V26_4] {
-        transfer_with_a_valid_auth_cookie(version).await;
+        // A cookie without a scope comes from another holder of the secret.
+        transfer_with_a_valid_auth_cookie(version, None, "Hydrofin").await;
+        transfer_with_a_valid_auth_cookie(version, Some("disabled"), "Hydrofin").await;
     }
 }
 
-async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
+#[tokio::test]
+async fn an_auth_cookie_of_another_authentication_is_ignored() {
+    // Otherwise, a route without authentication would vouch for any name on the routes with it.
+    for version in [versions::V26_3, versions::V26_4] {
+        transfer_with_a_valid_auth_cookie(version, Some("mojang"), "Impostor").await;
+    }
+}
+
+/// Transfers "Impostor" with a cookie for "Hydrofin" that was issued under `scope`, and expects to be
+/// logged in as `expected`.
+async fn transfer_with_a_valid_auth_cookie(
+    version: ProtocolVersion,
+    scope: Option<&str>,
+    expected: &str,
+) {
     let (mut client, served) = serve_with(Some(SECRET));
     client.version = version;
 
@@ -585,17 +578,22 @@ async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
     let request = client.expect::<login::ServerCookieRequestPacket>().await;
     assert_eq!(request.key, AuthCookie::KEY);
 
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time runs forwards")
+        .as_secs()
+        - 60;
     let cookie = AuthCookie {
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time runs forwards")
-            .as_secs(),
+        timestamp: issued,
         client_addr: peer(),
         user_name: "Hydrofin".into(),
         user_id: Uuid::from_u128(7),
         target: None,
         profile_properties: Vec::new(),
-        extra: Default::default(),
+        extra: scope
+            .map(|scope| (AUTH_COOKIE_SCOPE_KEY.to_owned(), scope.to_owned()))
+            .into_iter()
+            .collect(),
     };
     client
         .send(login::ClientCookieResponsePacket {
@@ -626,11 +624,45 @@ async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
 
     let success = client.expect::<login::ServerLoginSuccessPacket>().await;
     assert_eq!(
-        success.name, "Hydrofin",
-        "the signed name, not the sent one"
+        success.name, expected,
+        "the signed name, unless the cookie does not count"
     );
-    assert_eq!(success.uuid, Uuid::from_u128(7));
+
+    // The next cookie names the scope of this route, unless it only passes on one without a scope.
+    // That one must not outlive the first, or it could be renewed forever.
+    client.send(login::ClientLoginAcknowledgedPacket).await;
+    client.send(client_information()).await;
+    let stored = client
+        .expect::<configuration::ServerStoreCookiePacket>()
+        .await;
+    assert_eq!(stored.key, AuthCookie::KEY);
+    let cookie = AuthCookie::decode(Some(SECRET), &stored.payload)
+        .expect("decodes")
+        .expect("is signed");
+    assert_eq!(cookie.user_name, expected);
+    if scope.is_some() {
+        assert_eq!(cookie.extra[AUTH_COOKIE_SCOPE_KEY], "disabled");
+        assert!(cookie.timestamp > issued);
+    } else {
+        assert!(cookie.extra.is_empty());
+        assert_eq!(cookie.timestamp, issued);
+    }
     served.abort();
+}
+
+/// The information a client sends once its login was acknowledged.
+fn client_information() -> configuration::ClientClientInformationPacket {
+    configuration::ClientClientInformationPacket {
+        locale: "en_GB".into(),
+        view_distance: 12,
+        chat_mode: ChatMode::Enabled,
+        chat_colors: true,
+        displayed_skin_parts: DisplayedSkinParts(0x7f),
+        main_hand: MainHand::Right,
+        enable_text_filtering: false,
+        allow_server_listings: true,
+        particle_status: None,
+    }
 }
 
 /// Opens a login of `version` and stops at the encryption request.

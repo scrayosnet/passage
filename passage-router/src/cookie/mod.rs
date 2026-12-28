@@ -57,5 +57,17 @@ pub fn verify<'a>(signed: &'a [u8], secret: &[u8]) -> Option<&'a [u8]> {
 
 #[cfg(test)]
 mod tests {
-    // TODO add tests for sign/verify (happy/invalid_message/invalid_secret)
+    use super::*;
+
+    #[test]
+    fn a_signed_message_is_only_accepted_unchanged_and_with_its_secret() {
+        let mut signed = [&[0; HASH_LEN], b"message".as_slice()].concat();
+        sign(&mut signed, b"secret");
+        assert_eq!(verify(&signed, b"secret"), Some(b"message".as_slice()));
+        assert_eq!(verify(&signed, b"other"), None);
+        assert_eq!(verify(&signed[..HASH_LEN - 1], b"secret"), None);
+
+        signed[HASH_LEN] ^= 1;
+        assert_eq!(verify(&signed, b"secret"), None);
+    }
 }
