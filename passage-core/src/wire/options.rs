@@ -3,13 +3,15 @@
 /// It configures and limits the reader and writer to reject obviously invalid encodings.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// Maximum length of a single frame, excluding the length prefix. Enforced in both directions.
-    ///
-    /// Sized by the biggest thing a server legitimately *sends*, which is a status response
-    /// carrying a favicon: base64 of a 64x64 PNG, plus a MOTD and a sample. The vanilla client caps
-    /// that JSON at 32 767 characters, so a limit below it refuses ordinary content. It also bounds
-    /// every field transitively: no field can be longer than the frame that carries it.
+    /// Maximum length of a single received frame, excluding the length prefix. It also bounds every
+    /// field transitively: no field can be longer than the frame that carries it.
     pub max_frame_len: usize,
+
+    /// Maximum length of a single sent frame, excluding the length prefix.
+    ///
+    /// Separate from [`max_frame_len`](Options::max_frame_len), because that one protects against
+    /// the peer and may be far smaller than what we legitimately send, such as a favicon.
+    pub max_sent_frame_len: usize,
 
     /// Whether non-canonical (overlong) `VarInt`/`VarLong` encodings are rejected.
     ///
@@ -19,10 +21,14 @@ pub struct Options {
     pub strict_varints: bool,
 }
 
+/// The longest frame the protocol allows: the length prefix may not exceed three bytes.
+pub const PROTOCOL_MAX_FRAME_LEN: usize = (1 << 21) - 1;
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             max_frame_len: 32 * 1024,
+            max_sent_frame_len: PROTOCOL_MAX_FRAME_LEN,
             strict_varints: true,
         }
     }
@@ -35,6 +41,7 @@ impl Options {
     pub fn permissive() -> Self {
         Self {
             max_frame_len: usize::MAX,
+            max_sent_frame_len: PROTOCOL_MAX_FRAME_LEN,
             strict_varints: false,
         }
     }

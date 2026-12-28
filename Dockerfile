@@ -3,6 +3,9 @@ FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742
 # specify rust features
 ARG FEATURES="default"
 
+# specify the version that is reported, defaults to the one in the manifest
+ARG PASSAGE_VERSION=""
+
 # specify our build directory
 WORKDIR /usr/src/passage
 

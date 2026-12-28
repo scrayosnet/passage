@@ -8,9 +8,9 @@ pub mod common;
 /// Tests that the adapter is able to allocate a server with a matching label selector.
 #[tokio::test]
 pub async fn allocate_match_label_selector() {
-    // Create the kubernetes testcontainer with a client.
+    // Create the kubernetes testcontainer.
     let agones = common::agones().await;
-    let kube_client = agones.client().clone();
+    let kube_config = agones.config().clone();
 
     // Create the adapter instance.
     let config = AgonesDiscoveryAdapterConfig {
@@ -21,24 +21,30 @@ pub async fn allocate_match_label_selector() {
         }))],
         ..Default::default()
     };
-    let adapter = AgonesDiscoveryAdapter::new_with_client(kube_client, config)
-        .await
+    let adapter = AgonesDiscoveryAdapter::new_with_config(kube_config, config)
         .expect("Failed to create adapter");
 
     // Try to allocate a server.
     let target = adapter
         .allocate(&Client::default())
         .await
-        .expect("Failed to allocate server");
-    assert!(target.is_some())
+        .expect("Failed to allocate server")
+        .expect("Failed to find a server");
+
+    // The labels are what actions filter by.
+    assert_eq!(
+        target.meta.get("game").map(String::as_str),
+        Some("simple-game"),
+        "{target:?}",
+    );
 }
 
 /// Tests that the adapter is unable to allocate a server with a non-matching label selector.
 #[tokio::test]
 pub async fn allocate_unmatch_label_selector() {
-    // Create the kubernetes testcontainer with a client.
+    // Create the kubernetes testcontainer.
     let agones = common::agones().await;
-    let kube_client = agones.client().clone();
+    let kube_config = agones.config().clone();
 
     // Create the adapter instance.
     let config = AgonesDiscoveryAdapterConfig {
@@ -49,8 +55,7 @@ pub async fn allocate_unmatch_label_selector() {
         }))],
         ..Default::default()
     };
-    let adapter = AgonesDiscoveryAdapter::new_with_client(kube_client, config)
-        .await
+    let adapter = AgonesDiscoveryAdapter::new_with_config(kube_config, config)
         .expect("Failed to create adapter");
 
     // Try to allocate a server.

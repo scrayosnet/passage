@@ -66,11 +66,13 @@ pub use telemetry::{Telemetry, init_tracing};
 ///
 /// # Errors
 ///
-/// Returns an error if the address cannot be bound, a hostname pattern is not a valid regex, an
-/// adapter cannot establish its connection, or the router is misconfigured. All of these happen
-/// during startup: once the server is serving, a failure is a single connection's and not the
-/// process's.
+/// Returns an error if the configuration is invalid, the address cannot be bound, a hostname pattern is
+/// not a valid regex, an adapter cannot establish its connection, or the router is misconfigured. All
+/// of these happen during startup: once the server is serving, a failure is a single connection's and
+/// not the process's.
 pub async fn start(mut config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    config.validate()?;
+
     // Build the adapters into routes first: an adapter that cannot connect should fail the start
     // rather than the first player unlucky enough to hit it.
     let routes = build_routes(&mut config).await?;
@@ -141,17 +143,26 @@ pub async fn start(mut config: Config) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// The version of this build. A release sets `PASSAGE_VERSION` to its tag, because the version in the
+/// manifest does not follow the releases.
+pub const VERSION: &str = match option_env!("PASSAGE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// Turns the configured routes into the adapters that answer them.
 #[instrument(skip_all, fields(routes = config.routes.len()))]
 async fn build_routes(config: &mut Config) -> Result<DynRoutes, Box<dyn std::error::Error>> {
     let mut routes: Vec<Arc<DynRoute>> = Vec::with_capacity(config.routes.len());
     for route in std::mem::take(&mut config.routes) {
         debug!(hostname = %route.hostname, "building route");
+        let authentication_scope = route.authentication.scope();
         routes.push(Arc::new(Route {
             hostname: Regex::new(&route.hostname)?,
             status: DynStatusAdapter::from_config(route.status).await?,
             discovery: DynDiscoveryActionAdapter::from_config(route.discovery).await?,
             authentication: DynAuthenticationAdapter::from_config(route.authentication).await?,
+            authentication_scope,
             localization: DynLocalizationAdapter::from_config(route.localization).await?,
         }));
     }
@@ -197,5 +208,33 @@ async fn terminate() -> &'static str {
     {
         let _ = tokio::signal::ctrl_c().await;
         "SIGINT"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use passage_adapters::Client;
+
+    #[tokio::test]
+    async fn every_route_is_built_with_the_scope_of_its_authentication() {
+        let authentications = [
+            config::AuthenticationAdapter::Disabled,
+            config::AuthenticationAdapter::default(),
+        ];
+        let mut config = Config {
+            routes: authentications
+                .map(|authentication| config::Routes {
+                    authentication,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let routes = build_routes(&mut config).await.expect("builds");
+        let scopes = routes
+            .iter()
+            .map(|route| route.authentication_scope.of(&Client::default()));
+        assert_eq!(scopes.collect::<Vec<_>>(), ["disabled", "mojang"]);
     }
 }

@@ -30,6 +30,9 @@ impl ServerStatusResponsePacket {
     }
 }
 
+/// The longest status the client accepts, in UTF-16 code units. An icon takes up most of it.
+const MAX_BODY_LEN: usize = 32_767;
+
 impl Packet for ServerStatusResponsePacket {
     const NAME: &'static str = "server::status_response";
     const PHASE: Phase = Phase::Status;
@@ -37,11 +40,24 @@ impl Packet for ServerStatusResponsePacket {
 
     fn decode(r: &mut Reader, _: ProtocolVersion) -> Result<Self, WireError> {
         Ok(Self {
-            body: r.string("body", 32767)?,
+            body: r.string("body", MAX_BODY_LEN)?,
         })
     }
 
     fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
+        // The client would report a broken packet, and nobody would know why.
+        // UTF-16 never has more units than UTF-8 has bytes, so few bodies have to be counted.
+        let mut length = self.body.len();
+        if length > MAX_BODY_LEN {
+            length = self.body.encode_utf16().count();
+        }
+        if length > MAX_BODY_LEN {
+            return Err(WireError::LengthLimit {
+                field: "body",
+                limit: MAX_BODY_LEN,
+                actual: length,
+            });
+        }
         w.string("body", &self.body)?;
         Ok(())
     }
@@ -116,5 +132,35 @@ impl Packet for ClientPingRequestPacket {
     fn encode(&self, w: &mut Writer<'_>, _: ProtocolVersion) -> Result<(), WireError> {
         w.u64(self.payload);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::BytesMut;
+
+    #[test]
+    fn a_status_that_no_client_accepts_is_not_sent() {
+        for (length, fits) in [(MAX_BODY_LEN, true), (MAX_BODY_LEN + 1, false)] {
+            let packet = ServerStatusResponsePacket {
+                body: "x".repeat(length).into(),
+            };
+            let mut buf = BytesMut::new();
+            let mut writer = Writer::new(&mut buf);
+            let result = packet.encode(&mut writer, ProtocolVersion::UNKNOWN);
+            assert_eq!(result.is_ok(), fits, "{length}");
+        }
+    }
+
+    #[test]
+    fn the_limit_of_a_status_counts_characters_and_not_bytes() {
+        let packet = ServerStatusResponsePacket {
+            body: "ä".repeat(MAX_BODY_LEN).into(),
+        };
+        let mut buf = BytesMut::new();
+        packet
+            .encode(&mut Writer::new(&mut buf), ProtocolVersion::UNKNOWN)
+            .expect("fits");
     }
 }

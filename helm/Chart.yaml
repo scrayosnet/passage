@@ -2,5 +2,6 @@ apiVersion: v2
 name: passage
 description: Minecraft Server Transfer Router
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.0.1
+# The image tag that is used by default. A release overwrites it with its own version.
+appVersion: "2.0.0-rc8"

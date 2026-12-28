@@ -110,11 +110,14 @@ extraEnvFrom: []
 # Passage application configuration, mounted read-only as /config/config.yaml.
 # Set to a non-empty object to enable the ConfigMap and volume mount.
 config: {}
-  # proxyProtocol:
-  #   enabled: true
+  # proxy_protocol: {}
   # routes:
-  #   - hostPattern: ".*"
-  #     ...
+  # - hostname: '^mc\.example\.net$'
+  #   discovery:
+  #     type: fixed_discovery
+  #     targets:
+  #     - identifier: "lobby-1"
+  #       address: "203.0.113.10:25565"
 
 # RBAC configuration for Agones GameServer integration.
 rbac:

@@ -31,7 +31,7 @@ pub(crate) const MAX_COMPONENT_JSON_LEN: usize = 262_144;
 pub(crate) const MAX_USERNAME_LEN: usize = 16;
 
 /// The maximum length of the server ID of the encryption handshake, which is empty in practice.
-pub(crate) const MAX_SERVER_ID_LEN: usize = 20;
+pub const MAX_SERVER_ID_LEN: usize = 20;
 
 /// The maximum length of the blobs of the encryption handshake: the encoded public key, and the
 /// shared secret and verify token encrypted under it. All three are bounded by the RSA block size,

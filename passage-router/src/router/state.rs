@@ -146,6 +146,10 @@ pub struct State {
 
     /// The auth cookie expiry.
     pub(crate) auth_cookie_expiry: u64,
+
+    /// When the auth cookie that vouched for the player was issued, if it did not name its scope.
+    /// The next cookie keeps both, so that nobody can turn it into one that is worth more.
+    pub(crate) unscoped_since: Option<u64>,
 }
 
 impl State {
@@ -169,6 +173,7 @@ impl State {
             session: None,
             secret,
             auth_cookie_expiry,
+            unscoped_since: None,
         }
     }
 
@@ -190,6 +195,12 @@ impl State {
             .enumerate()
             .find(|(_, route)| route.hostname.is_match(server_address))
             .map(|(index, _)| index);
+    }
+
+    /// Names what the authentication of the selected route vouches for.
+    pub(crate) fn authentication_scope(&self) -> Option<String> {
+        let route = &self.routes[self.route_index?];
+        Some(route.authentication_scope.of(&self.client))
     }
 
     /// The selected route, as something a handler can carry into an adapter call.

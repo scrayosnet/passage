@@ -1,4 +1,4 @@
-use crate::cookie::{AuthCookie, Cookie, SessionCookie};
+use crate::cookie::{AUTH_COOKIE_SCOPE_KEY, AuthCookie, Cookie, SessionCookie};
 use crate::crypto::key_exchange::{self, KeyExchange};
 use crate::router::state::{Handshake, State, Step};
 use crate::router::utils::{ConnRefExt, user_hash};
@@ -8,7 +8,7 @@ use passage_adapters::authentication::{AuthenticationAdapter, SessionProof};
 use passage_core::codec::{Aes128Cfb8, SECRET_LEN};
 use passage_core::connection::{ConnRef, DispatchError};
 use passage_core::packet::{configuration, handshake, login, status};
-use passage_core::wire::{ByteString, Bytes};
+use passage_core::wire::Bytes;
 use passage_core::{Phase, versions};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -439,7 +439,7 @@ pub(crate) async fn on_login_login_start(
             .await;
         return conn.with(|c| {
             c.state.step = Step::Completed;
-            c.send(login::ServerDisconnectPacket { reason })?;
+            c.send(login::ServerDisconnectPacket::text(reason))?;
             c.close();
             Ok(())
         });
@@ -464,12 +464,25 @@ pub(crate) async fn on_login_login_start(
                 .expect("time error")
                 .as_secs();
             if auth_cookie.client_addr.ip() != client_address.ip()
-                || (auth_cookie.timestamp + cookie_expiry) < now
+                || auth_cookie.timestamp.saturating_add(cookie_expiry) < now
             {
                 debug!(
                     age = now.saturating_sub(auth_cookie.timestamp),
                     same_address = auth_cookie.client_addr.ip() == client_address.ip(),
                     "invalid auth cookie payload received, skipping auth cookie",
+                );
+                break 'transfer;
+            }
+
+            // Another route may let players in that this one would not, such as one without any
+            // authentication.
+            let scope = conn
+                .with(|c| c.state.authentication_scope())
+                .unwrap_or_default();
+            if !auth_cookie.vouches_for(&scope) {
+                debug!(
+                    scope,
+                    "the auth cookie was issued for another authentication, skipping auth cookie",
                 );
                 break 'transfer;
             }
@@ -481,7 +494,9 @@ pub(crate) async fn on_login_login_start(
                 id = %auth_cookie.user_id,
                 "the auth cookie vouches for this player, skipping authentication",
             );
+            let unscoped = !auth_cookie.extra.contains_key(AUTH_COOKIE_SCOPE_KEY);
             conn.with(|c| {
+                c.state.unscoped_since = unscoped.then_some(auth_cookie.timestamp);
                 c.state.player.name = auth_cookie.user_name.to_string();
                 c.state.player.id = auth_cookie.user_id;
                 c.state.player.profile_properties = auth_cookie.profile_properties;
@@ -490,9 +505,10 @@ pub(crate) async fn on_login_login_start(
     }
     Span::current().record("authenticated", authenticated);
 
-    // Whether the client is told to prove itself to Mojang first.
-    let requires_session = conn
-        .route()
+    // Whether the client is told to prove itself to Mojang first, and the server ID it does so with.
+    let route = conn.route();
+    let requires_session = route
+        .as_ref()
         .is_none_or(|route| route.authentication.requires_session());
 
     // Send the encryption message: an X25519 key exchange from 26.4 on, RSA before.
@@ -517,7 +533,9 @@ pub(crate) async fn on_login_login_start(
         let verify_token = crypto::generate_token()
             .map_err(|err| DispatchError::internal("verify_token_error", err))?;
         let request = login::ServerEncryptionRequestPacket {
-            server_id: ByteString::new(),
+            server_id: route
+                .map(|route| route.authentication.server_id().into())
+                .unwrap_or_default(),
             public_key: crypto::ENCODED_PUB.clone(),
             verify_token: verify_token.clone(),
             should_authenticate,
@@ -877,17 +895,25 @@ pub(crate) async fn on_login_login_acknowledged(
         let Some(secret) = &c.state.secret else {
             return Ok(());
         };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time error")
+            .as_secs();
+        let scope = match c.state.unscoped_since {
+            Some(_) => None,
+            None => c.state.authentication_scope(),
+        };
         let cookie = AuthCookie {
             client_addr: c.state.client.address,
-            timestamp: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time error")
-                .as_secs(),
+            timestamp: c.state.unscoped_since.unwrap_or(now),
             user_name: c.state.player.name.as_str().into(),
             user_id: c.state.player.id,
             target: Some(target.identifier.as_str().into()),
             profile_properties: c.state.player.profile_properties.clone(),
-            extra: Default::default(),
+            extra: scope
+                .map(|scope| (AUTH_COOKIE_SCOPE_KEY.to_owned(), scope))
+                .into_iter()
+                .collect(),
         };
         let encoded = match cookie.encode(Some(secret)) {
             Ok(encoded) => encoded,

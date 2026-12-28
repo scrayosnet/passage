@@ -1,3 +1,4 @@
+use crate::connect;
 use crate::proto::authentication_client::AuthenticationClient;
 use crate::proto::{AuthenticationRequest, authentication_response};
 use passage_adapters::authentication::{AuthenticationAdapter, Profile, SessionProof};
@@ -37,12 +38,7 @@ impl GrpcAuthenticationAdapter {
         D::Error: Into<tonic::codegen::StdError>,
     {
         Ok(Self {
-            client: AuthenticationClient::connect(address)
-                .await
-                .map_err(|err| AdapterError::FailedInitialization {
-                    adapter_type: ADAPTER_TYPE,
-                    cause: err.into(),
-                })?,
+            client: AuthenticationClient::new(connect(ADAPTER_TYPE, address).await?),
         })
     }
 

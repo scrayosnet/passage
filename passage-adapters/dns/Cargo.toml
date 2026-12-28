@@ -24,3 +24,6 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 hickory-resolver = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net"] }

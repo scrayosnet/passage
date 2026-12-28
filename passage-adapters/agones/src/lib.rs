@@ -89,6 +89,10 @@ pub struct GameServerAllocationStatus {
     /// Address is the primary network address where the game server can be reached.
     pub address: Option<String>,
 
+    /// Addresses is a list of all addresses at which the game server can be reached.
+    #[serde(default)]
+    pub addresses: Vec<GameServerAddress>,
+
     /// NodeName is the name of the node that the gameserver is running on.
     pub node_name: Option<String>,
 
@@ -103,16 +107,29 @@ pub struct GameServerAllocationStatus {
     /// Lists (Beta, “CountsAndLists” feature flag) is a map of ListStatus of the game server at
     /// allocation time.
     pub lists: Option<HashMap<String, GameServerList>>,
+
+    /// Labels and annotations of the game server at allocation time.
+    pub metadata: Option<GameServerMetadata>,
 }
 
 /// Labels and annotations attached to an Agones `GameServer` resource.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GameServerMetadata {
     /// Kubernetes labels on the game server.
     pub labels: HashMap<String, String>,
     /// Kubernetes annotations on the game server.
     pub annotations: HashMap<String, String>,
+}
+
+/// One of the addresses of an allocated `GameServer`.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
+pub struct GameServerAddress {
+    /// What kind of address it is (e.g. `"ExternalIP"` or `"InternalDNS"`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The IP address or hostname.
+    pub address: String,
 }
 
 /// A single port exposed by an allocated `GameServer`.
@@ -129,15 +146,15 @@ pub struct GameServerPort {
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameServerCounter {
-    count: Option<u32>,
-    capacity: Option<u32>,
+    count: Option<i64>,
+    capacity: Option<i64>,
 }
 
 /// The state of a named list on an allocated `GameServer` (Agones `CountsAndLists` feature).
 #[derive(Deserialize, Serialize, Clone, Debug, Default, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameServerList {
-    capacity: Option<u32>,
+    capacity: Option<i64>,
     #[serde(default)]
     values: Vec<String>,
 }
@@ -171,7 +188,19 @@ impl TryFrom<GameServerAllocation> for Target {
         // add meta data
         let mut meta = HashMap::new();
 
-        // add counters and lists
+        // add labels and annotations
+        for (label, value) in server.labels() {
+            meta.insert(label.clone(), value.clone());
+        }
+        for (annot, value) in server.annotations() {
+            meta.insert(annot.clone(), value.clone());
+        }
+        if let Some(metadata) = status.metadata {
+            meta.extend(metadata.labels);
+            meta.extend(metadata.annotations);
+        }
+
+        // add counters and lists, which are the current state and win over a label of the same name
         if let Some(counters) = &status.counters {
             for (name, counter) in counters {
                 meta.insert(name.clone(), counter.count.unwrap_or(0).to_string());
@@ -183,19 +212,87 @@ impl TryFrom<GameServerAllocation> for Target {
             }
         }
 
-        // add labels and annotations
-        for (label, value) in server.labels() {
-            meta.insert(label.clone(), value.clone());
-        }
-        for (annot, value) in server.annotations() {
-            meta.insert(annot.clone(), value.clone());
-        }
-
         Ok(Self {
             identifier,
             address,
             priority: 0,
             meta,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answer of the Agones API to a successful allocation.
+    fn allocation(status: serde_json::Value) -> GameServerAllocation {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "allocation.agones.dev/v1",
+            "kind": "GameServerAllocation",
+            "metadata": { "name": "lobby-1" },
+            "spec": {},
+            "status": status,
+        }))
+        .expect("a valid allocation")
+    }
+
+    #[test]
+    fn labels_annotations_counters_and_lists_become_metadata() {
+        let target = Target::try_from(allocation(serde_json::json!({
+            "state": "Allocated",
+            "address": "203.0.113.10",
+            "ports": [{ "name": "game", "port": 7001 }],
+            "metadata": {
+                "labels": { "type": "lobby" },
+                "annotations": { "example.net/map": "castle" },
+            },
+            "counters": { "rooms": { "count": 3, "capacity": 9_000_000_000_i64 } },
+            "lists": { "players": { "values": ["a", "b"] } },
+        })))
+        .expect("a target");
+
+        assert_eq!(target.identifier, "lobby-1");
+        assert_eq!(target.address.to_string(), "203.0.113.10:7001");
+        let expected = [
+            ("type", "lobby"),
+            ("example.net/map", "castle"),
+            ("rooms", "3"),
+            ("players", "a,b"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        assert_eq!(target.meta, HashMap::from(expected));
+    }
+
+    #[test]
+    fn a_server_may_have_only_labels_or_no_metadata() {
+        for metadata in [
+            serde_json::json!({ "labels": { "type": "lobby" } }),
+            serde_json::json!(null),
+        ] {
+            let target = Target::try_from(allocation(serde_json::json!({
+                "address": "203.0.113.10",
+                "ports": [{ "port": 7001 }],
+                "metadata": metadata,
+            })));
+            assert!(target.is_ok(), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_does_not_replace_the_counter_or_list_of_the_same_name() {
+        let target = Target::try_from(allocation(serde_json::json!({
+            "address": "203.0.113.10",
+            "ports": [{ "port": 7001 }],
+            "metadata": {
+                "labels": { "players": "16" },
+                "annotations": { "maps": "all" },
+            },
+            "counters": { "players": { "count": 3, "capacity": 16 } },
+            "lists": { "maps": { "values": ["castle"] } },
+        })))
+        .expect("a target");
+        assert_eq!(target.meta["players"], "3");
+        assert_eq!(target.meta["maps"], "castle");
     }
 }

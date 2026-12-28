@@ -10,7 +10,7 @@ use crate::adapter::discovery::DynDiscoveryActionAdapter;
 use crate::adapter::held::{HeldAuthenticationAdapter, HeldStatusAdapter};
 use crate::adapter::localization::DynLocalizationAdapter;
 use crate::adapter::status::DynStatusAdapter;
-use crate::cookie::{AuthCookie, Cookie, SessionCookie};
+use crate::cookie::{AUTH_COOKIE_SCOPE_KEY, AuthCookie, AuthScope, Cookie, SessionCookie};
 use crate::crypto;
 use crate::crypto::key_exchange::ClientExchange;
 use crate::router::DynRoute;
@@ -18,8 +18,8 @@ use crate::router::state::State;
 use futures::{SinkExt, StreamExt};
 use passage_adapters::authentication::Profile;
 use passage_adapters::{
-    DisabledAuthenticationAdapter, FixedDiscoveryAdapter, FixedLocalizationAdapter,
-    FixedStatusAdapter, Target,
+    DisabledAuthenticationAdapter, FixedAuthenticationAdapter, FixedDiscoveryAdapter,
+    FixedLocalizationAdapter, FixedStatusAdapter, Target,
 };
 use passage_core::client::{Client, Connected};
 use passage_core::codec::{Aes128Cfb8, Frame, FrameCodec};
@@ -29,6 +29,7 @@ use passage_core::packet::{configuration, handshake, login, status};
 use passage_core::wire::{Bytes, BytesMut, Options as WireOptions, Reader, Writer};
 use passage_core::{Packet, ProtocolVersion, versions};
 use regex::Regex;
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -70,6 +71,15 @@ fn routes_with(
     status_adapter: DynStatusAdapter,
     authentication_adapter: DynAuthenticationAdapter,
 ) -> Arc<[Arc<DynRoute>]> {
+    routes_with_messages(status_adapter, authentication_adapter, Default::default())
+}
+
+/// The same, with the messages its localization knows.
+fn routes_with_messages(
+    status_adapter: DynStatusAdapter,
+    authentication_adapter: DynAuthenticationAdapter,
+    messages: HashMap<String, HashMap<String, String>>,
+) -> Arc<[Arc<DynRoute>]> {
     let target = Target {
         identifier: "backend-1".to_owned(),
         address: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 25_566)),
@@ -83,17 +93,31 @@ fn routes_with(
             FixedDiscoveryAdapter::new(vec![target]),
         )],
         authentication: authentication_adapter,
+        authentication_scope: AuthScope::Shared("disabled".to_owned()),
         localization: DynLocalizationAdapter::Fixed(FixedLocalizationAdapter::new(
             "en_GB".to_owned(),
-            Default::default(),
+            messages,
             true,
         )),
     };
     Arc::from(vec![Arc::new(route)])
 }
 
+/// The same route as [`routes`], with the scope that its authentication vouches for.
+fn routes_scoped(scope: AuthScope) -> Arc<[Arc<DynRoute>]> {
+    let mut routes = routes();
+    Arc::get_mut(&mut routes)
+        .and_then(|routes| Arc::get_mut(&mut routes[0]))
+        .expect("nobody else holds the route")
+        .authentication_scope = scope;
+    routes
+}
+
 /// The secret the auth cookie is signed with, for the transfer that presents one.
 const SECRET: &[u8] = b"a-shared-secret";
+
+/// How many seconds an auth cookie counts.
+const AUTH_COOKIE_EXPIRY: u64 = 3_600;
 
 /// Runs one connection against the router, and hands back the socket the client holds and what the
 /// connection ended for.
@@ -127,7 +151,12 @@ fn serve_for(
     let state_routes = Arc::clone(&routes);
     let connection = Client::new(Connected::new(server_io, peer()))
         .state(move |addr: &SocketAddr| {
-            State::new(Arc::clone(&state_routes), *addr, secret.clone(), 3_600)
+            State::new(
+                Arc::clone(&state_routes),
+                *addr,
+                secret.clone(),
+                AUTH_COOKIE_EXPIRY,
+            )
         })
         .dispatch(router)
         .config(Options {
@@ -170,6 +199,22 @@ impl TestClient {
     async fn send<P: Packet>(&mut self, packet: P) {
         let frame = Frame::of(&packet, self.version, self.options).expect("encodes");
         self.framed.send(frame).await.expect("writes");
+    }
+
+    /// Sends the handshake for `address` and the login start of the player `name`.
+    async fn start_login(&mut self, address: &str, intent: Intent, name: &str, id: u128) {
+        self.send(handshake::ClientIntentionPacket {
+            protocol_version: self.version,
+            server_address: address.into(),
+            server_port: 25_565,
+            next_state: intent,
+        })
+        .await;
+        self.send(login::ClientLoginStartPacket {
+            name: name.into(),
+            uuid: Uuid::from_u128(id),
+        })
+        .await;
     }
 
     /// Sends a packet under an ID of the test's choosing, for the versions where the packet has
@@ -420,19 +465,7 @@ async fn a_login_runs_to_the_transfer_packet(version: ProtocolVersion) {
     client.send(login::ClientLoginAcknowledgedPacket).await;
 
     // The configuration phase: the client says who it is, and the server answers with a target.
-    client
-        .send(configuration::ClientClientInformationPacket {
-            locale: "en_GB".into(),
-            view_distance: 12,
-            chat_mode: ChatMode::Enabled,
-            chat_colors: true,
-            displayed_skin_parts: DisplayedSkinParts(0x7f),
-            main_hand: MainHand::Right,
-            enable_text_filtering: false,
-            allow_server_listings: true,
-            particle_status: None,
-        })
-        .await;
+    client.send(client_information()).await;
 
     // A client that had no session is given one before it is sent on.
     let store = client
@@ -507,19 +540,7 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
         "the session the client brought, not a fresh one",
     );
     client.send(login::ClientLoginAcknowledgedPacket).await;
-    client
-        .send(configuration::ClientClientInformationPacket {
-            locale: "en_GB".into(),
-            view_distance: 12,
-            chat_mode: ChatMode::Enabled,
-            chat_colors: true,
-            displayed_skin_parts: DisplayedSkinParts(0x7f),
-            main_hand: MainHand::Right,
-            enable_text_filtering: false,
-            allow_server_listings: true,
-            particle_status: None,
-        })
-        .await;
+    client.send(client_information()).await;
 
     let store = client
         .expect::<configuration::ServerStoreCookiePacket>()
@@ -546,29 +567,158 @@ async fn a_client_that_brings_a_session_keeps_it_and_is_handed_it_back() {
 async fn a_transfer_with_a_valid_auth_cookie_skips_authentication() {
     // From 26.4 on the client signs the key exchange with the name it sent, not the cookie's.
     for version in [versions::V26_3, versions::V26_4] {
-        transfer_with_a_valid_auth_cookie(version).await;
+        // A cookie without a scope comes from another holder of the secret.
+        transfer_with_a_valid_auth_cookie(version, None, "Hydrofin").await;
+        transfer_with_a_valid_auth_cookie(version, Some("disabled"), "Hydrofin").await;
     }
 }
 
-async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
-    let (mut client, served) = serve_with(Some(SECRET));
+#[tokio::test]
+async fn an_auth_cookie_of_another_authentication_is_ignored() {
+    // Otherwise, a route without authentication would vouch for any name on the routes with it.
+    for version in [versions::V26_3, versions::V26_4] {
+        transfer_with_a_valid_auth_cookie(version, Some("mojang"), "Impostor").await;
+    }
+}
+
+#[tokio::test]
+async fn an_auth_cookie_of_another_player_address_is_ignored() {
+    let thief = SocketAddr::from(([198, 51, 100, 7], 25_565));
+    let disabled = AuthScope::Shared("disabled".to_owned());
+    transfer_with_an_auth_cookie(
+        versions::V26_4,
+        disabled,
+        Some("disabled"),
+        thief,
+        now() - 60,
+        "Impostor",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_auth_cookie_counts_until_it_expires() {
+    let now = now();
+    for (timestamp, expected) in [
+        (now - AUTH_COOKIE_EXPIRY + 60, "Hydrofin"),
+        (now - AUTH_COOKIE_EXPIRY - 60, "Impostor"),
+        // The end of its validity does not fit into the number.
+        (u64::MAX, "Hydrofin"),
+    ] {
+        let scope = AuthScope::Shared("disabled".to_owned());
+        transfer_with_an_auth_cookie(
+            versions::V26_4,
+            scope,
+            Some("disabled"),
+            peer(),
+            timestamp,
+            expected,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn an_auth_cookie_of_a_service_counts_for_one_address_query() {
+    // The adapter takes any name, so the name that is logged in tells whether it was asked.
+    let routes = routes_scoped(AuthScope::PerAddress("http://a".to_owned()));
+
+    let mut cookie = None;
+    for (address, intent, name) in [
+        (HOST.to_owned(), Intent::Login, "Guest"),
+        (format!("{HOST}?area=staff"), Intent::Transfer, "Asked"),
+    ] {
+        let (mut client, served) = serve_routes(Arc::clone(&routes), Some(SECRET));
+        client.version = versions::V26_4;
+        client.start_login(&address, intent, name, 1).await;
+        if let Some(payload) = cookie.take() {
+            let request = client.expect::<login::ServerCookieRequestPacket>().await;
+            assert_eq!(request.key, AuthCookie::KEY);
+            let key = request.key;
+            client
+                .send(login::ClientCookieResponsePacket { key, payload })
+                .await;
+        }
+        let encryption = client.expect().await;
+        client.answer_encryption(&encryption, name).await;
+        let request = client.expect::<login::ServerCookieRequestPacket>().await;
+        assert_eq!(request.key, SessionCookie::KEY);
+        let key = request.key;
+        client
+            .send(login::ClientCookieResponsePacket { key, payload: None })
+            .await;
+        let success = client.expect::<login::ServerLoginSuccessPacket>().await;
+        assert_eq!(success.name, name, "the service has to be asked");
+
+        client.send(login::ClientLoginAcknowledgedPacket).await;
+        client.send(client_information()).await;
+        let stored = client
+            .expect::<configuration::ServerStoreCookiePacket>()
+            .await;
+        cookie = Some(Some(stored.payload));
+        served.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_auth_cookie_of_a_service_counts_for_one_hostname() {
+    let service = AuthScope::PerAddress("http://a".to_owned());
+    for (host, expected) in [(HOST, "Hydrofin"), ("staff.justchunks.net", "Impostor")] {
+        let issued = service.of(&passage_adapters::Client {
+            server_address: host.into(),
+            protocol_version: versions::V26_4,
+            server_port: 25_565,
+            ..Default::default()
+        });
+        let service = service.clone();
+        transfer_with_an_auth_cookie(
+            versions::V26_4,
+            service,
+            Some(&issued),
+            peer(),
+            now() - 60,
+            expected,
+        )
+        .await;
+    }
+}
+
+/// The seconds since the epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time runs forwards")
+        .as_secs()
+}
+
+/// Transfers to a route without authentication with a cookie that was issued under `scope`.
+async fn transfer_with_a_valid_auth_cookie(
+    version: ProtocolVersion,
+    scope: Option<&str>,
+    expected: &str,
+) {
+    let disabled = AuthScope::Shared("disabled".to_owned());
+    transfer_with_an_auth_cookie(version, disabled, scope, peer(), now() - 60, expected).await;
+}
+
+/// Transfers "Impostor" to a route of `route_scope`, with a cookie for "Hydrofin" that was issued
+/// under `scope` to a client at `client_addr` at the time `issued`, and expects to be logged in as `expected`.
+async fn transfer_with_an_auth_cookie(
+    version: ProtocolVersion,
+    route_scope: AuthScope,
+    scope: Option<&str>,
+    client_addr: SocketAddr,
+    issued: u64,
+    expected: &str,
+) {
+    let routes = routes_scoped(route_scope.clone());
+    let (mut client, served) = serve_routes(routes, Some(SECRET));
     client.version = version;
 
+    // The name in the login start is not what a transferred player is known by: the cookie is,
+    // because that one is signed.
     client
-        .send(handshake::ClientIntentionPacket {
-            protocol_version: version,
-            server_address: HOST.into(),
-            server_port: 25_565,
-            next_state: Intent::Transfer,
-        })
-        .await;
-    client
-        .send(login::ClientLoginStartPacket {
-            // The name in the login start is not what a transferred player is known by: the cookie
-            // is, because that one is signed.
-            name: "Impostor".into(),
-            uuid: Uuid::from_u128(1),
-        })
+        .start_login(HOST, Intent::Transfer, "Impostor", 1)
         .await;
 
     // A transfer is asked for the auth cookie, in the clear, before anything is encrypted.
@@ -576,16 +726,16 @@ async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
     assert_eq!(request.key, AuthCookie::KEY);
 
     let cookie = AuthCookie {
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time runs forwards")
-            .as_secs(),
-        client_addr: peer(),
+        timestamp: issued,
+        client_addr,
         user_name: "Hydrofin".into(),
         user_id: Uuid::from_u128(7),
         target: None,
         profile_properties: Vec::new(),
-        extra: Default::default(),
+        extra: scope
+            .map(|scope| (AUTH_COOKIE_SCOPE_KEY.to_owned(), scope.to_owned()))
+            .into_iter()
+            .collect(),
     };
     client
         .send(login::ClientCookieResponsePacket {
@@ -616,11 +766,118 @@ async fn transfer_with_a_valid_auth_cookie(version: ProtocolVersion) {
 
     let success = client.expect::<login::ServerLoginSuccessPacket>().await;
     assert_eq!(
-        success.name, "Hydrofin",
-        "the signed name, not the sent one"
+        success.name, expected,
+        "the signed name, unless the cookie does not count, issued at {issued}"
     );
-    assert_eq!(success.uuid, Uuid::from_u128(7));
+
+    // The next cookie names the scope of this route, unless it only passes on one without a scope.
+    // That one must not outlive the first, or it could be renewed forever.
+    client.send(login::ClientLoginAcknowledgedPacket).await;
+    client.send(client_information()).await;
+    let stored = client
+        .expect::<configuration::ServerStoreCookiePacket>()
+        .await;
+    assert_eq!(stored.key, AuthCookie::KEY);
+    let cookie = AuthCookie::decode(Some(SECRET), &stored.payload)
+        .expect("decodes")
+        .expect("is signed");
+    assert_eq!(cookie.user_name, expected);
+    if scope.is_some() {
+        let here = route_scope.of(&passage_adapters::Client {
+            server_address: HOST.into(),
+            protocol_version: version,
+            server_port: 25_565,
+            ..Default::default()
+        });
+        assert_eq!(cookie.extra[AUTH_COOKIE_SCOPE_KEY], here);
+        assert_ne!(cookie.timestamp, issued);
+    } else {
+        assert!(cookie.extra.is_empty());
+        assert_eq!(cookie.timestamp, issued);
+    }
     served.abort();
+}
+
+/// The information a client sends once its login was acknowledged.
+fn client_information() -> configuration::ClientClientInformationPacket {
+    configuration::ClientClientInformationPacket {
+        locale: "en_GB".into(),
+        view_distance: 12,
+        chat_mode: ChatMode::Enabled,
+        chat_colors: true,
+        displayed_skin_parts: DisplayedSkinParts(0x7f),
+        main_hand: MainHand::Right,
+        enable_text_filtering: false,
+        allow_server_listings: true,
+        particle_status: None,
+    }
+}
+
+/// Opens a login of `version` and stops at the encryption request.
+async fn login(
+    routes: Arc<[Arc<DynRoute>]>,
+    version: ProtocolVersion,
+) -> (
+    TestClient,
+    JoinHandle<Option<&'static str>>,
+    login::ServerEncryptionRequestPacket,
+) {
+    let (mut client, served) = serve_routes(routes, None);
+    client.version = version;
+    client.start_login(HOST, Intent::Login, "Hydrofin", 7).await;
+    let request = client.expect().await;
+    (client, served, request)
+}
+
+#[cfg(feature = "adapters-http")]
+#[tokio::test]
+async fn the_client_hashes_the_server_id_the_session_server_is_asked_with() {
+    let adapter = || {
+        let adapter = passage_adapters_http::MojangAdapter::default();
+        DynAuthenticationAdapter::Mojang(adapter.with_server_id("justchunks".to_owned()))
+    };
+    for (version, expected) in [
+        (versions::V1_20_5, "justchunks"),
+        (versions::V26_3, "justchunks"),
+        // The key exchange has a name of its own in this place.
+        (versions::V26_4, crypto::key_exchange::SERVER_NAME),
+    ] {
+        let status =
+            DynStatusAdapter::Fixed(FixedStatusAdapter::new(None, version, version, version));
+        let (_client, served, request) = login(routes_with(status, adapter()), version).await;
+        assert_eq!(request.server_id, expected);
+        served.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_formatted_message_reaches_a_client_that_is_still_logging_in() {
+    const MESSAGE: &str = r#"{"text":"Not today","bold":true}"#;
+    for version in [versions::V1_20_5, versions::V26_3, versions::V26_4] {
+        let status =
+            DynStatusAdapter::Fixed(FixedStatusAdapter::new(None, version, version, version));
+        let authentication = DynAuthenticationAdapter::Fixed(FixedAuthenticationAdapter::new(None));
+        let messages = [("no_profile".to_owned(), MESSAGE.to_owned())].into();
+        let routes =
+            routes_with_messages(status, authentication, [("en".to_owned(), messages)].into());
+
+        let (mut client, served, request) = login(routes, version).await;
+        if version.at_least(versions::V26_4) {
+            let exchange = client.key_exchange(&request, "Hydrofin");
+            client
+                .send(login::ClientEncryptionResponsePacket::KeyExchange {
+                    public_key: exchange.public_key.into(),
+                    signature: exchange.signature,
+                })
+                .await;
+        } else {
+            client.answer_encryption(&request, "Hydrofin").await;
+        }
+        let disconnect = client.expect::<login::ServerDisconnectPacket>().await;
+        assert_eq!(disconnect.reason, MESSAGE);
+        client.expect_eof().await;
+        assert_eq!(served.await.expect("no panic"), None, "a clean ending");
+    }
 }
 
 /// Opens a login and stops at the point the server asks for the auth cookie.
@@ -868,7 +1125,10 @@ async fn a_client_older_than_the_transfer_packet_is_told_which_version_to_instal
     // The route's message table is empty, so the localization adapter hands back the key -- which
     // is still the assertion that matters: the client is told *this*, rather than dropped or sent
     // something meant for another situation.
-    assert_eq!(disconnect.reason, "disconnect_unsupported");
+    assert_eq!(
+        disconnect,
+        login::ServerDisconnectPacket::text("disconnect_unsupported"),
+    );
 
     client.expect_eof().await;
     assert_eq!(served.await.expect("no panic"), None, "a clean ending");
@@ -956,43 +1216,13 @@ fn held_authentication() -> (Arc<[Arc<DynRoute>]>, crate::adapter::held::Release
     (routes, release, hashes)
 }
 
-/// Opens a 26.4 login and stops at the encryption request.
-async fn awaiting_the_key_exchange(
-    routes: Arc<[Arc<DynRoute>]>,
-) -> (
-    TestClient,
-    JoinHandle<Option<&'static str>>,
-    login::ServerEncryptionRequestPacket,
-) {
-    let (mut client, served) = serve_routes(routes, None);
-    client.version = versions::V26_4;
-    client
-        .send(handshake::ClientIntentionPacket {
-            protocol_version: versions::V26_4,
-            server_address: HOST.into(),
-            server_port: 25_565,
-            next_state: Intent::Login,
-        })
-        .await;
-    client
-        .send(login::ClientLoginStartPacket {
-            name: "Hydrofin".into(),
-            uuid: Uuid::from_u128(7),
-        })
-        .await;
-    let encryption = client
-        .expect::<login::ServerEncryptionRequestPacket>()
-        .await;
-    (client, served, encryption)
-}
-
 #[tokio::test]
 async fn a_26_4_client_is_asked_to_encrypt_only_once_the_session_server_vouched_for_it() {
     // The session server is asked with the hash both sides derived from the key exchange, and the
     // options that switch encryption on only follow its answer -- in the clear, as the client does
     // not read encrypted before it is asked to.
     let (routes, release, hashes) = held_authentication();
-    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, encryption) = login(routes, versions::V26_4).await;
     assert!(encryption.should_authenticate);
 
     let exchange = client.key_exchange(&encryption, "Hydrofin");
@@ -1135,7 +1365,7 @@ async fn a_26_4_client_with_a_forged_signature_is_told_so_in_the_clear() {
     // Nothing is encrypted before the options are applied, so the refusal is readable -- unlike
     // the RSA handshake, where the client already encrypts when it could be refused.
     let (routes, release, hashes) = held_authentication();
-    let (mut client, served, encryption) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, encryption) = login(routes, versions::V26_4).await;
 
     let mut exchange = client.key_exchange(&encryption, "Hydrofin");
     exchange.signature[0] ^= 1;
@@ -1165,7 +1395,7 @@ async fn a_26_4_client_cannot_answer_with_the_rsa_handshake() {
     // The shape of the response follows the version, so an RSA answer from a 26.4 client is not
     // even read as one: the key it would decode as is no X25519 key.
     let (routes, release, _) = held_authentication();
-    let (mut client, served, _) = awaiting_the_key_exchange(routes).await;
+    let (mut client, served, _) = login(routes, versions::V26_4).await;
     client
         .send_as(
             0x01,

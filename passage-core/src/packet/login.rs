@@ -9,7 +9,7 @@
 use crate::common::{
     MAX_COMPONENT_JSON_LEN, MAX_COOKIE_LEN, MAX_CRYPTO_BLOB_LEN, MAX_IDENTIFIER_LEN,
     MAX_PROFILE_PROPERTIES, MAX_SERVER_ID_LEN, MAX_USERNAME_LEN, Profile, ProfileProperty, VarInt,
-    versions,
+    parse_component, versions,
 };
 use crate::wire::{Reader, WireError, Writer};
 use crate::{Packet, Phase, ProtocolVersion};
@@ -27,13 +27,20 @@ pub struct ServerDisconnectPacket {
 }
 
 impl ServerDisconnectPacket {
-    /// Creates a new [`ServerDisconnectPacket`] from literal text, wrapped in the JSON object the
-    /// login phase expects.
+    /// Creates a new [`ServerDisconnectPacket`] from a message. A JSON text component is sent as it
+    /// is, and literal text is wrapped in the JSON object the login phase expects.
     #[must_use]
     pub fn text(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        if parse_component(&reason).is_some() {
+            return Self {
+                reason: reason.into(),
+            };
+        }
+
         // `Value`'s `Display` is its JSON, so the text is escaped by the same code that would write
         // it as part of a larger document -- and a string cannot fail to serialise.
-        let text = serde_json::Value::String(reason.into());
+        let text = serde_json::Value::String(reason);
         Self {
             reason: format!(r#"{{"text":{text}}}"#).into(),
         }
@@ -638,6 +645,17 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&packet.reason).expect("is JSON");
         assert_eq!(value["text"], r#"Go "away""#);
         assert_eq!(round_trip(&packet, versions::V1_20_5), packet);
+    }
+
+    #[test]
+    fn a_login_disconnect_sends_a_component_as_it_is() {
+        // Localized messages are components already. Wrapping one would show its JSON to the player.
+        let component = r#"{"text":"Banned","color":"red","bold":true}"#;
+        assert_eq!(ServerDisconnectPacket::text(component).reason, component);
+
+        let broken = ServerDisconnectPacket::text(r#"{"text":"#);
+        let value: serde_json::Value = serde_json::from_str(&broken.reason).expect("is JSON");
+        assert_eq!(value["text"], r#"{"text":"#);
     }
 
     #[test]

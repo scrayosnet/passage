@@ -129,14 +129,14 @@ impl<'a> Writer<'a> {
     ///
     /// Returns an [`WireError::LengthLimit`] in case the length exceeds the limit.
     pub fn length(&mut self, field: &'static str, value: usize) -> Result<()> {
-        if value > self.options.max_frame_len {
+        if value > self.options.max_sent_frame_len {
             return Err(WireError::LengthLimit {
                 field,
                 actual: value,
-                limit: self.options.max_frame_len,
+                limit: self.options.max_sent_frame_len,
             });
         }
-        // Bounded by `max_frame_len`, so the cast is lossless.
+        // Bounded by `max_sent_frame_len`, so the cast is lossless.
         self.var_int(value as i32);
         Ok(())
     }
@@ -255,7 +255,7 @@ mod tests {
         // prefix can never disagree with the payload that follows it.
         let mut buf = BytesMut::new();
         let mut writer = Writer::new(&mut buf).with_options(Options {
-            max_frame_len: 16,
+            max_sent_frame_len: 16,
             ..Options::default()
         });
         let err = writer
@@ -281,7 +281,7 @@ mod tests {
         let values = vec![0u8; 32];
         let err = Writer::new(&mut buf)
             .with_options(Options {
-                max_frame_len: 4,
+                max_sent_frame_len: 4,
                 ..Options::default()
             })
             .array("values", &values, |w, value| {

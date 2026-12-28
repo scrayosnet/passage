@@ -1,3 +1,4 @@
+use crate::connect;
 use crate::proto::status_client::StatusClient;
 use crate::proto::{Address, StatusRequest};
 use passage_adapters::{
@@ -35,12 +36,7 @@ impl GrpcStatusAdapter {
         D::Error: Into<tonic::codegen::StdError>,
     {
         Ok(Self {
-            client: StatusClient::connect(address).await.map_err(|err| {
-                AdapterError::FailedInitialization {
-                    adapter_type: ADAPTER_TYPE,
-                    cause: err.into(),
-                }
-            })?,
+            client: StatusClient::new(connect(ADAPTER_TYPE, address).await?),
         })
     }
 

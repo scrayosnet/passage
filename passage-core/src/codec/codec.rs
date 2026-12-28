@@ -52,11 +52,11 @@ impl Frame {
             packet.encode(&mut writer, version)?;
         }
 
-        if buf.len() > options.max_frame_len {
+        if buf.len() > options.max_sent_frame_len {
             return Err(CodecError::OversizedFrame {
                 packet: P::NAME,
                 length: buf.len(),
-                limit: options.max_frame_len,
+                limit: options.max_sent_frame_len,
             });
         }
 
@@ -425,7 +425,7 @@ mod tests {
             },
             versions::V26_3,
             Options {
-                max_frame_len: 16,
+                max_sent_frame_len: 16,
                 ..Options::default()
             },
         )
@@ -438,6 +438,21 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_limit_for_received_frames_does_not_apply_to_sent_ones() {
+        let frame = Frame::of(
+            &Greeting {
+                text: "x".repeat(64).into(),
+            },
+            versions::V26_3,
+            Options {
+                max_frame_len: 16,
+                ..Options::default()
+            },
+        );
+        assert!(frame.is_ok(), "{frame:?}");
     }
 
     #[test]

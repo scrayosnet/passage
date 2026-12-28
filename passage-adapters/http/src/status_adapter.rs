@@ -36,6 +36,12 @@ impl HttpStatusAdapter {
     ///
     /// The background refresh task starts immediately and is cancelled when the adapter is dropped.
     pub fn new(address: String, cache_duration: u64) -> Result<Self, AdapterError> {
+        if cache_duration == 0 {
+            return Err(AdapterError::FailedInitialization {
+                adapter_type: ADAPTER_TYPE,
+                cause: "the cache duration must be greater than zero".into(),
+            });
+        }
         let refresh_interval = Duration::from_secs(cache_duration);
         let inner = Arc::new(RwLock::new(None));
         let token = CancellationToken::new();
@@ -116,5 +122,19 @@ impl StatusAdapter for HttpStatusAdapter {
         metrics::adapter_duration::record(ADAPTER_TYPE, start);
         trace!(cached = status.is_some(), "passing the cached HTTP status");
         Ok(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_cache_duration_of_zero_is_an_error_and_no_panic() {
+        let adapter = HttpStatusAdapter::new("http://127.0.0.1:1".to_owned(), 0);
+        assert!(matches!(
+            adapter,
+            Err(AdapterError::FailedInitialization { .. })
+        ));
     }
 }

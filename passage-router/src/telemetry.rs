@@ -5,6 +5,7 @@
 //! exported to, and the process still logs to stdout -- so a deployment without a collector behaves
 //! like one with the collector switched off, not like one that fails to start.
 
+use crate::VERSION;
 use crate::config::Config;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry::{KeyValue, global};
@@ -22,6 +23,8 @@ use opentelemetry_semantic_conventions::{
     SCHEMA_URL,
     attribute::{DEPLOYMENT_ENVIRONMENT_NAME, SERVICE_INSTANCE_ID, SERVICE_VERSION},
 };
+#[cfg(feature = "sentry")]
+use sentry::IntoDsn;
 #[cfg(feature = "sentry")]
 use sentry_tracing::{BreadcrumbLayer, ErrorLayer, SpanLayer};
 use std::collections::HashMap;
@@ -92,7 +95,7 @@ fn resource(environment: &str) -> Resource {
         .with_service_name(SERVICE_NAME)
         .with_schema_url(
             [
-                KeyValue::new(SERVICE_VERSION, env!("CARGO_PKG_VERSION")),
+                KeyValue::new(SERVICE_VERSION, VERSION),
                 KeyValue::new(SERVICE_NAMESPACE, SERVICE_NAMESPACE_VALUE),
                 KeyValue::new(SERVICE_INSTANCE_ID, INSTANCE_ID.to_string()),
                 KeyValue::new(DEPLOYMENT_ENVIRONMENT_NAME, environment.to_owned()),
@@ -115,20 +118,29 @@ fn headers(token: &str) -> HashMap<String, String> {
 ///
 /// # Errors
 ///
-/// Returns an error if a configured OTLP exporter cannot be built, which is a malformed endpoint
-/// rather than an unreachable one -- an endpoint that is merely down is retried by the exporter.
+/// Returns an error if the Sentry address is invalid, or if a configured OTLP exporter cannot be
+/// built, which is a malformed endpoint rather than an unreachable one -- an endpoint that is merely
+/// down is retried by the exporter.
 pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Error>> {
     // Sentry has to be initialized before the subscriber that feeds it.
     #[cfg(feature = "sentry")]
-    let sentry_guard = config.sentry.as_ref().map(|sentry_config| {
-        sentry::init((
-            sentry_config.address.clone(),
+    let sentry_guard = if let Some(sentry_config) = &config.sentry {
+        // `init` would panic if it had to parse an invalid address itself.
+        let dsn = sentry_config
+            .address
+            .as_str()
+            .into_dsn()
+            .map_err(|err| format!("`sentry.address` is invalid: {err}"))?;
+        Some(sentry::init((
+            dsn,
             sentry::ClientOptions::new()
                 .debug(sentry_config.debug)
-                .maybe_release(sentry::release_name!())
+                .release(format!("{SERVICE_NAME}@{VERSION}"))
                 .environment(sentry_config.environment.clone()),
-        ))
-    });
+        )))
+    } else {
+        None
+    };
 
     // Metrics: exported periodically, and registered globally so that `metrics` can record into it.
     let meter_provider = match &config.otel.metrics {
@@ -230,7 +242,7 @@ pub fn init_tracing(config: &Config) -> Result<Telemetry, Box<dyn std::error::Er
     subscriber.init();
 
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = VERSION,
         name = SERVICE_NAME,
         environment = config.otel.environment,
         metrics = meter_provider.is_some(),
