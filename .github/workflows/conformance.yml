@@ -19,7 +19,7 @@ jobs:
     steps:
 
     - name: Checkout repository
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
 
     - name: Install protoc
       uses: arduino/setup-protoc@v3
@@ -36,7 +36,7 @@ jobs:
           xvfb libgl1-mesa-dri libegl1 libegl-mesa0 mesa-vulkan-drivers
 
     - name: Install a JDK
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@v6
       with:
         distribution: temurin
         java-version: '25'
@@ -56,7 +56,7 @@ jobs:
     # across versions. The key names the breakpoint list, so adding a version fetches only the new
     # one rather than everything.
     - name: Minecraft cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: .minecraft-cache
         key: mc-client-${{ hashFiles('tests/client_conformance.rs') }}
